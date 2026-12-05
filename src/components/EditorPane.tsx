@@ -19,9 +19,11 @@ export function EditorPane({ content, onChange }: EditorPaneProps) {
       basicSetup={{
         lineNumbers: true,
         foldGutter: false,
-        highlightActiveLine: true,
+        highlightActiveLine: false,
         highlightActiveLineGutter: true,
+        highlightSelectionMatches: false,
         autocompletion: false,
+        drawSelection: true,
         searchKeymap: true,
       }}
     />

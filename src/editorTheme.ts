@@ -36,7 +36,7 @@ const editorTheme = EditorView.theme({
     lineHeight: "1.85",
   },
   ".cm-activeLine": {
-    backgroundColor: "#faf9f6",
+    backgroundColor: "transparent",
   },
   ".cm-activeLineGutter": {
     backgroundColor: "#faf9f6",
@@ -56,7 +56,7 @@ const editorTheme = EditorView.theme({
     color: "inherit",
   },
   ".cm-selectionMatch": {
-    backgroundColor: "#f7e9df",
+    backgroundColor: "transparent",
   },
   ".cm-panels": {
     backgroundColor: "#f7f7f4",

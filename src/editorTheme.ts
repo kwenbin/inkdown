@@ -30,7 +30,10 @@ const editorTheme = EditorView.theme({
     backgroundColor: "#ffffff",
     color: "#b4b4ae",
     border: "none",
-    padding: "28px 4px 0 14px",
+    padding: "0 4px 0 14px",
+  },
+  ".cm-gutterElement": {
+    lineHeight: "1.85",
   },
   ".cm-activeLine": {
     backgroundColor: "#faf9f6",
@@ -39,8 +42,18 @@ const editorTheme = EditorView.theme({
     backgroundColor: "#faf9f6",
     color: "#8a8b86",
   },
-  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection": {
-    backgroundColor: "#f3d9cb !important",
+  ".cm-selectionBackground": {
+    background: "#efbda3 !important",
+  },
+  "&.cm-focused .cm-selectionBackground": {
+    background: "#efbda3 !important",
+  },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
+    background: "#efbda3 !important",
+  },
+  ".cm-content::selection, .cm-content ::selection, .cm-line::selection, .cm-line ::selection": {
+    background: "#efbda3 !important",
+    color: "inherit",
   },
   ".cm-selectionMatch": {
     backgroundColor: "#f7e9df",

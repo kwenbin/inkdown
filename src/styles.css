@@ -118,8 +118,14 @@ a {
 }
 
 .brand-block.compact .brand-name,
-.brand-block.compact .sidebar-toggle {
+.brand-block.compact .brand-symbol {
   display: none;
+}
+
+.brand-block.compact .sidebar-toggle {
+  display: grid;
+  margin-left: 0;
+  color: #b7bac0;
 }
 
 .brand-symbol {

@@ -101,7 +101,14 @@ export default function App() {
   useEffect(() => {
     const appWindow = getCurrentWindow();
     const unlisten = appWindow.onCloseRequested(async (event) => {
-      if (allowCloseRef.current || !documentRef.current || !dirtyRef.current) return;
+      if (allowCloseRef.current) return;
+
+      if (!documentRef.current || !dirtyRef.current) {
+        allowCloseRef.current = true;
+        await appWindow.destroy();
+        return;
+      }
+
       event.preventDefault();
       const discard = await ask("当前文档有未保存的修改，确定要关闭吗？", {
         title: "关闭 Inkdown",
@@ -111,7 +118,7 @@ export default function App() {
       });
       if (discard) {
         allowCloseRef.current = true;
-        await appWindow.close();
+        await appWindow.destroy();
       }
     });
     return () => {

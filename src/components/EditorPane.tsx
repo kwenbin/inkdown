@@ -1,4 +1,4 @@
-import type { EditorView } from "@codemirror/view";
+import type { EditorView, ViewUpdate } from "@codemirror/view";
 import CodeMirror from "@uiw/react-codemirror";
 import { useCallback, useEffect, useRef } from "react";
 import { editorExtensions } from "../editorTheme";
@@ -14,17 +14,20 @@ interface EditorPaneProps {
   onChange: (value: string) => void;
   onScroll?: (metrics: EditorScrollMetrics) => void;
   onViewReady?: (view: EditorView | null) => void;
+  onCursorLine?: (line: number) => void;
 }
 
-export function EditorPane({ content, onChange, onScroll, onViewReady }: EditorPaneProps) {
+export function EditorPane({ content, onChange, onScroll, onViewReady, onCursorLine }: EditorPaneProps) {
   const onScrollRef = useRef(onScroll);
   const onViewReadyRef = useRef(onViewReady);
+  const onCursorLineRef = useRef(onCursorLine);
   const scrollCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     onScrollRef.current = onScroll;
     onViewReadyRef.current = onViewReady;
-  }, [onScroll, onViewReady]);
+    onCursorLineRef.current = onCursorLine;
+  }, [onScroll, onViewReady, onCursorLine]);
 
   useEffect(() => () => {
     scrollCleanupRef.current?.();
@@ -43,7 +46,14 @@ export function EditorPane({ content, onChange, onScroll, onViewReady }: EditorP
     };
     view.scrollDOM.addEventListener("scroll", handleScroll, { passive: true });
     scrollCleanupRef.current = () => view.scrollDOM.removeEventListener("scroll", handleScroll);
+    onCursorLineRef.current?.(view.state.doc.lineAt(view.state.selection.main.head).number);
     onViewReadyRef.current?.(view);
+  }, []);
+
+  const handleUpdate = useCallback((update: ViewUpdate) => {
+    if (!update.selectionSet && !update.docChanged) return;
+    const { state } = update;
+    onCursorLineRef.current?.(state.doc.lineAt(state.selection.main.head).number);
   }, []);
 
   return (
@@ -54,6 +64,7 @@ export function EditorPane({ content, onChange, onScroll, onViewReady }: EditorP
       extensions={editorExtensions}
       onChange={onChange}
       onCreateEditor={handleCreateEditor}
+      onUpdate={handleUpdate}
       autoFocus
       placeholder="从这里开始书写…"
       basicSetup={{

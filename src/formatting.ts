@@ -12,6 +12,7 @@ export type MarkdownCommand =
   | "bulletList"
   | "orderedList"
   | "taskList"
+  | "taskListDone"
   | "inlineCode"
   | "codeBlock"
   | "link"
@@ -163,31 +164,67 @@ function applyHeading(view: EditorView, level: number) {
   });
 }
 
-function splitListLine(text: string): { indent: string; content: string; ordered: boolean; bullet: boolean; task: boolean } {
+type TaskMarkerState = "none" | "todo" | "done";
+
+function splitListLine(text: string): {
+  indent: string;
+  content: string;
+  ordered: boolean;
+  bullet: boolean;
+  task: TaskMarkerState;
+} {
   const indent = text.match(/^\s*/)?.[0] ?? "";
   const body = text.slice(indent.length);
-  const task = /^[-*+]\s+\[[ xX]\]\s+/.test(body);
-  const bullet = /^[-*+]\s+/.test(body) && !task;
+  const taskMatch = body.match(/^[-*+]\s+\[([ xX])\]\s+/);
+  const task: TaskMarkerState = taskMatch ? (taskMatch[1].toLowerCase() === "x" ? "done" : "todo") : "none";
+  const bullet = /^[-*+]\s+/.test(body) && task === "none";
   const ordered = /^\d+[.)]\s+/.test(body);
-  const content = body.replace(/^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "");
+  const content = body.replace(/^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/, "");
   return { indent, content, ordered, bullet, task };
 }
 
-function applyList(view: EditorView, kind: "bullet" | "ordered" | "task") {
+function applyList(view: EditorView, kind: "bullet" | "ordered" | "task" | "taskDone") {
   updateSelectedLines(view, (text, index) => {
     const { indent, content, ordered, bullet, task } = splitListLine(text);
 
     if (kind === "bullet") {
-      if (bullet) return `${indent}${content}`;
+      if (bullet || task !== "none") return `${indent}${content}`;
       return `${indent}- ${content}`;
     }
     if (kind === "task") {
-      if (task) return `${indent}${content}`;
+      if (task === "todo") return `${indent}${content}`;
       return `${indent}- [ ] ${content}`;
+    }
+    if (kind === "taskDone") {
+      if (task === "done") return `${indent}${content}`;
+      return `${indent}- [x] ${content}`;
     }
     if (ordered) return `${indent}${content}`;
     return `${indent}${index + 1}. ${content}`;
   });
+}
+
+export function insertMarkdownBlock(view: EditorView, markdown: string) {
+  const { state } = view;
+  const range = state.selection.main;
+  const before = state.sliceDoc(0, range.from);
+  const after = state.sliceDoc(range.to);
+  const leading = !before
+    ? ""
+    : before.endsWith("\n\n")
+      ? ""
+      : before.endsWith("\n")
+        ? "\n"
+        : "\n\n";
+  const trailing = !after
+    ? ""
+    : after.startsWith("\n\n")
+      ? ""
+      : after.startsWith("\n")
+        ? "\n"
+        : "\n\n";
+  const text = `${leading}${markdown}${trailing}`;
+  replaceSelection(view, text, text.length, text.length);
 }
 
 function applyQuote(view: EditorView) {
@@ -234,6 +271,9 @@ export function applyMarkdownCommand(view: EditorView, command: MarkdownCommand)
       break;
     case "taskList":
       applyList(view, "task");
+      break;
+    case "taskListDone":
+      applyList(view, "taskDone");
       break;
     case "codeBlock": {
       const range = view.state.selection.main;

@@ -1,9 +1,29 @@
 import { markdown } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { search } from "@codemirror/search";
-import type { Extension } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+
+const editorPhrases: Record<string, string> = {
+  Find: "查找",
+  Replace: "替换",
+  next: "下一个",
+  previous: "上一个",
+  all: "全选匹配",
+  "match case": "区分大小写",
+  regexp: "正则表达式",
+  "by word": "全词匹配",
+  replace: "替换",
+  "replace all": "全部替换",
+  close: "关闭",
+  "current match": "当前匹配",
+  "on line": "位于第",
+  "replaced match on line $": "已替换第 $ 行的匹配项",
+  "replaced $ matches": "已替换 $ 处匹配",
+  "Go to line": "跳转到行",
+  go: "跳转",
+};
 
 const editorTheme = EditorView.theme({
   "&": {
@@ -104,6 +124,7 @@ export const editorExtensions: Extension[] = [
   syntaxHighlighting(markdownHighlight),
   EditorView.lineWrapping,
   EditorView.contentAttributes.of({ "aria-label": "Markdown 编辑器" }),
+  EditorState.phrases.of(editorPhrases),
   search({ top: true }),
   editorTheme,
 ];

@@ -183,6 +183,37 @@ fn validate_markdown_file_path(path: &Path) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn write_pdf_file(path: String, bytes: Vec<u8>) -> Result<FileMetadata, String> {
+    let file_path = PathBuf::from(&path);
+    let is_pdf = file_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false);
+    if !is_pdf || file_path.file_name().is_none() {
+        return Err("请选择有效的 .pdf 文件名。".into());
+    }
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("导出的 PDF 数据无效。".into());
+    }
+
+    if let Some(parent) = file_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|error| format!("无法创建目标文件夹：{error}"))?;
+        }
+    }
+
+    fs::write(&file_path, &bytes).map_err(|error| format!("保存 PDF 失败：{error}"))?;
+    let metadata = fs::metadata(&file_path).map_err(|error| format!("无法读取保存结果：{error}"))?;
+    Ok(FileMetadata {
+        path,
+        name: file_name(&file_path),
+        size: metadata.len(),
+        modified: modified_timestamp(&metadata),
+    })
+}
+
+#[tauri::command]
 fn list_markdown_files(path: String) -> Result<FolderContents, String> {
     let folder_path = PathBuf::from(&path);
     if !folder_path.is_dir() {
@@ -288,6 +319,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_markdown_file,
             write_markdown_file,
+            write_pdf_file,
             list_markdown_files,
             load_workspace_state,
             save_workspace_state

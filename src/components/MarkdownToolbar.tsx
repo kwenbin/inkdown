@@ -1,5 +1,6 @@
 import {
   Bold,
+  CheckCheck,
   ChevronDown,
   Code2,
   Heading1,
@@ -109,7 +110,8 @@ export function MarkdownToolbar({ onCommand }: MarkdownToolbarProps) {
       <span className="format-divider" />
       {button("bulletList", "无序列表", <List size={17} />)}
       {button("orderedList", "有序列表", <ListOrdered size={17} />)}
-      {button("taskList", "任务列表", <ListChecks size={17} />)}
+      {button("taskList", "任务列表（- [ ] 待办）", <ListChecks size={17} />)}
+      {button("taskListDone", "已完成任务（- [x]）", <CheckCheck size={17} />)}
       <span className="format-divider" />
       {button("link", "链接", <Link size={16} />)}
       {button("image", "图片", <Image size={16} />)}

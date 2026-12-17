@@ -11,9 +11,11 @@ import {
   Code2,
   Columns2,
   Eye,
+  FileDown,
   FilePlus2,
   FileText,
   FileUp,
+  FileX,
   FolderOpen,
   HardDrive,
   Info,
@@ -33,8 +35,9 @@ import { MarkdownToolbar } from "./components/MarkdownToolbar";
 import { ReadingView } from "./components/ReadingView";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar } from "./components/Sidebar";
+import { TableEditorDialog } from "./components/TableEditorDialog";
 import { Welcome } from "./components/Welcome";
-import { applyMarkdownCommand, type MarkdownCommand } from "./formatting";
+import { applyMarkdownCommand, insertMarkdownBlock, type MarkdownCommand } from "./formatting";
 import type {
   DocumentState,
   FileMetadata,
@@ -75,9 +78,12 @@ export default function App() {
   const [workspacesHydrated, setWorkspacesHydrated] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [busy, setBusy] = useState<"open" | "save" | "folder" | null>(null);
+  const [busy, setBusy] = useState<"open" | "save" | "folder" | "pdf" | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [tableEditorOpen, setTableEditorOpen] = useState(false);
+  const [cursorLine, setCursorLine] = useState(1);
+  const [editorReadyTick, setEditorReadyTick] = useState(0);
   const documentRef = useRef<DocumentState | null>(null);
   const dirtyRef = useRef(false);
   const allowCloseRef = useRef(false);
@@ -314,6 +320,14 @@ export default function App() {
     setViewMode("split");
   }, [busy, confirmDiscard]);
 
+  const closeDocument = useCallback(async () => {
+    if (!document || busy) return;
+    if (!(await confirmDiscard())) return;
+    setDocument(null);
+    setViewMode("split");
+    setCursorLine(1);
+  }, [busy, confirmDiscard, document]);
+
   const saveDocument = useCallback(async (saveAs = false) => {
     if (!document || busy) return;
     setBusy("save");
@@ -356,9 +370,57 @@ export default function App() {
     }
   }, [busy, document, refreshWorkspace, showToast, workspaces]);
 
+  const saveDocumentAsPdf = useCallback(async () => {
+    if (!document || busy) return;
+    const baseName = document.name.replace(/\.(md|markdown)$/i, "") || "未命名";
+    let targetPath: string;
+    try {
+      const selected = await save({
+        title: "保存预览为 PDF",
+        defaultPath: `${baseName}.pdf`,
+        filters: [{ name: "PDF 文档", extensions: ["pdf"] }],
+      });
+      if (typeof selected !== "string" || !selected) return;
+      targetPath = /\.pdf$/i.test(selected) ? selected : `${selected}.pdf`;
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+      return;
+    }
+
+    setBusy("pdf");
+    try {
+      const { generatePreviewPdf } = await import("./pdfExport");
+      const pdfBytes = await generatePreviewPdf(document.content);
+      const metadata = await invoke<FileMetadata>("write_pdf_file", {
+        path: targetPath,
+        bytes: Array.from(pdfBytes),
+      });
+      showToast(`预览已保存为 PDF：${metadata.name}`, "success");
+    } catch (error) {
+      showToast(`保存 PDF 失败：${errorMessage(error)}`, "error");
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, document, showToast]);
+
   const handleFormat = useCallback((command: MarkdownCommand) => {
+    if (command === "table") {
+      if (editorViewRef.current) setTableEditorOpen(true);
+      return;
+    }
     const view = editorViewRef.current;
     if (view) applyMarkdownCommand(view, command);
+  }, []);
+
+  const closeTableEditor = useCallback(() => {
+    setTableEditorOpen(false);
+    window.requestAnimationFrame(() => editorViewRef.current?.focus());
+  }, []);
+
+  const confirmTableEditor = useCallback((markdown: string) => {
+    const view = editorViewRef.current;
+    if (view) insertMarkdownBlock(view, markdown);
+    setTableEditorOpen(false);
   }, []);
 
   const syncScroll = useCallback((
@@ -391,15 +453,59 @@ export default function App() {
     if (editor) syncScroll("preview", event.currentTarget, editor);
   }, [syncScroll, viewMode]);
 
+  const alignPreviewToCursor = useCallback((line: number) => {
+    if (viewMode !== "split") return;
+    const container = previewScrollRef.current;
+    const view = editorViewRef.current;
+    if (!container || !view) return;
+
+    const candidates = Array.from(container.querySelectorAll<HTMLElement>("[data-source-line]"))
+      .map((element) => {
+        const start = Number(element.dataset.sourceLine);
+        const end = Number(element.dataset.sourceEndLine ?? start);
+        return {
+          element,
+          start,
+          end: Number.isFinite(end) ? end : start,
+          height: element.getBoundingClientRect().height,
+        };
+      })
+      .filter((candidate) => Number.isFinite(candidate.start) && candidate.height > 0);
+    if (candidates.length === 0) return;
+
+    const covering = candidates
+      .filter((candidate) => candidate.start <= line && candidate.end >= line)
+      .sort((left, right) => right.start - left.start || left.height - right.height);
+    let target = covering[0];
+
+    if (!target) {
+      const preceding = candidates
+        .filter((candidate) => candidate.start <= line)
+        .sort((left, right) => right.end - left.end || right.start - left.start);
+      target = preceding[0] ?? candidates.reduce((first, candidate) =>
+        candidate.start < first.start ? candidate : first,
+      );
+    }
+
+    const fraction = Math.min(1, Math.max(0, (line - target.start) / (target.end - target.start + 1)));
+    const containerRect = container.getBoundingClientRect();
+    const targetRect = target.element.getBoundingClientRect();
+    const targetOffset =
+      targetRect.top - containerRect.top + container.scrollTop + fraction * targetRect.height;
+    const cursor = view.coordsAtPos(view.state.selection.main.head);
+    if (!cursor) return;
+
+    const desiredScrollTop = targetOffset - (cursor.top - containerRect.top);
+    const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const nextScrollTop = Math.min(maxScrollTop, Math.max(0, desiredScrollTop));
+    scrollSyncRef.current = { source: "editor", until: performance.now() + 200 };
+    container.scrollTop = nextScrollTop;
+  }, [viewMode]);
+
   const handleEditorReady = useCallback((view: EditorView | null) => {
     editorViewRef.current = view;
-    if (!view || viewMode !== "split") return;
-    window.requestAnimationFrame(() => {
-      if (editorViewRef.current === view && previewScrollRef.current) {
-        syncScroll("editor", view.scrollDOM, previewScrollRef.current);
-      }
-    });
-  }, [syncScroll, viewMode]);
+    if (view) setEditorReadyTick((tick) => tick + 1);
+  }, []);
 
   const scrollToPreviewAnchor = useCallback((anchorId: string) => {
     const container = previewScrollRef.current;
@@ -415,25 +521,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (viewMode !== "split") return;
+    if (viewMode !== "split" || !document) return;
     let outerFrame = 0;
     let innerFrame = 0;
     outerFrame = window.requestAnimationFrame(() => {
       innerFrame = window.requestAnimationFrame(() => {
-        const editor = editorViewRef.current?.scrollDOM;
-        const preview = previewScrollRef.current;
-        if (editor && preview) syncScroll("editor", editor, preview);
+        alignPreviewToCursor(cursorLine);
       });
     });
     return () => {
       window.cancelAnimationFrame(outerFrame);
       window.cancelAnimationFrame(innerFrame);
     };
-  }, [syncScroll, viewMode]);
+  }, [alignPreviewToCursor, cursorLine, document?.content, editorReadyTick, viewMode]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setShortcutsOpen(false);
+      if (tableEditorOpen) return;
       if (!event.ctrlKey || event.altKey) return;
       const key = event.key.toLocaleLowerCase();
       if (key === "n") {
@@ -452,7 +557,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [newDocument, openFile, saveDocument]);
+  }, [newDocument, openFile, saveDocument, tableEditorOpen]);
 
   const statistics = useMemo(() => ({
     lines: document?.content ? document.content.split(/\r\n|\r|\n/).length : 0,
@@ -487,8 +592,16 @@ export default function App() {
             <button className="toolbar-button toolbar-folder" onClick={() => void openFolder()} disabled={busy !== null || !workspacesHydrated}>
               <FolderOpen size={16} /><span>打开文件夹</span>
             </button>
+            <button className="toolbar-button toolbar-close-document" onClick={() => void closeDocument()} disabled={!document || busy !== null} title="关闭当前文件（有未保存修改时会提醒）">
+              <FileX size={16} /><span>关闭当前文件</span>
+            </button>
           </div>
           <div className="topbar-actions topbar-right">
+            <button className="toolbar-button pdf-button" onClick={() => void saveDocumentAsPdf()} disabled={!document || busy !== null} title="将当前预览保存为 PDF 文件">
+              {busy === "pdf" ? <LoaderCircle className="spin" size={16} /> : <FileDown size={16} />}
+              <span>{busy === "pdf" ? "生成 PDF…" : "保存 PDF"}</span>
+            </button>
+            <span className="toolbar-separator" />
             <button className="icon-button help-button" onClick={() => setShortcutsOpen(true)} title="键盘快捷键" aria-label="键盘快捷键">
               <Keyboard size={18} />
             </button>
@@ -567,6 +680,7 @@ export default function App() {
                         onChange={(content) => setDocument((current) => current ? { ...current, content } : current)}
                         onScroll={handleEditorScroll}
                         onViewReady={handleEditorReady}
+                        onCursorLine={setCursorLine}
                       />
                     </div>
                   </div>
@@ -610,7 +724,7 @@ export default function App() {
             <div className="status-left">
               <span className={`save-status ${isDirty ? "dirty" : ""}`}>
                 {busy ? <LoaderCircle className="spin" size={12} /> : isDirty ? <Info size={12} /> : <Check size={12} />}
-                {busy === "open" ? "正在打开…" : busy === "folder" ? "正在扫描文件夹…" : busy === "save" ? "正在保存…" : isDirty ? "有未保存的修改" : "一切就绪"}
+                {busy === "open" ? "正在打开…" : busy === "folder" ? "正在扫描文件夹…" : busy === "save" ? "正在保存…" : busy === "pdf" ? "正在生成 PDF…" : isDirty ? "有未保存的修改" : "一切就绪"}
               </span>
               <span className="status-local"><HardDrive size={12} /> 本地文件</span>
             </div>
@@ -627,6 +741,9 @@ export default function App() {
       </div>
 
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+      {tableEditorOpen && (
+        <TableEditorDialog onConfirm={confirmTableEditor} onClose={closeTableEditor} />
+      )}
       {toast && (
         <div className={`toast toast-${toast.type}`} role="status">
           {toast.type === "success" ? <CheckCircle2 size={18} /> : toast.type === "error" ? <AlertCircle size={18} /> : <Info size={18} />}

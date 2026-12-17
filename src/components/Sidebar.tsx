@@ -1,12 +1,15 @@
-import { FileText, FolderOpen, Search, ShieldCheck, X } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { FileEntry, FolderContents } from "../types";
+import { FileText, Folder, FolderOpen, FolderPlus, Search, ShieldCheck, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { Workspace } from "../types";
 
 interface SidebarProps {
-  folder: FolderContents | null;
-  recentFiles: FileEntry[];
+  workspaces: Workspace[];
+  activeWorkspacePath: string | null;
   activePath: string | null;
+  loadingWorkspaces?: boolean;
+  onSelectWorkspace: (path: string) => void;
   onOpenFolder: () => void;
+  onRemoveWorkspace: (path: string) => void;
   onOpenFile: (path: string) => void;
 }
 
@@ -15,9 +18,24 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
 }
 
-export function Sidebar({ folder, recentFiles, activePath, onOpenFolder, onOpenFile }: SidebarProps) {
+export function Sidebar({
+  workspaces,
+  activeWorkspacePath,
+  activePath,
+  loadingWorkspaces = false,
+  onSelectWorkspace,
+  onOpenFolder,
+  onRemoveWorkspace,
+  onOpenFile,
+}: SidebarProps) {
   const [query, setQuery] = useState("");
-  const sourceFiles = folder ? folder.files : recentFiles;
+  const activeWorkspace = workspaces.find((workspace) => workspace.path === activeWorkspacePath) ?? null;
+  const sourceFiles = activeWorkspace?.files ?? [];
+
+  useEffect(() => {
+    setQuery("");
+  }, [activeWorkspacePath]);
+
   const files = useMemo(() => {
     const keyword = query.trim().toLocaleLowerCase();
     if (!keyword) return sourceFiles;
@@ -30,13 +48,60 @@ export function Sidebar({ folder, recentFiles, activePath, onOpenFolder, onOpenF
     <aside className="sidebar">
       <div className="sidebar-workspace">
         <div className="sidebar-section-label">当前工作区</div>
-        <button className="workspace-picker" onClick={onOpenFolder} title="选择要浏览的文件夹">
-          <span className="workspace-icon"><FolderOpen size={17} /></span>
-          <span className="workspace-copy">
-            <strong>{folder?.name ?? "选择本地文件夹"}</strong>
-            <small>{folder ? folder.path : "浏览其中的 Markdown 文档"}</small>
-          </span>
+        <div className="workspace-list" role="list">
+          {workspaces.map((workspace) => {
+            const active = workspace.path === activeWorkspacePath;
+            return (
+              <div
+                className={`workspace-row ${active ? "active" : ""}`}
+                key={workspace.path}
+                role="listitem"
+              >
+                <button
+                  className="workspace-select"
+                  onClick={() => onSelectWorkspace(workspace.path)}
+                  title={workspace.path}
+                  aria-pressed={active}
+                >
+                  <span className="workspace-icon">
+                    {active ? <FolderOpen size={16} /> : <Folder size={16} />}
+                  </span>
+                  <span className="workspace-copy">
+                    <strong>{workspace.name}</strong>
+                    <small>{workspace.files.length} 个文档</small>
+                  </span>
+                </button>
+                <button
+                  className="workspace-remove"
+                  onClick={() => onRemoveWorkspace(workspace.path)}
+                  title={`移除工作区「${workspace.name}」`}
+                  aria-label={`移除工作区 ${workspace.name}`}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            );
+          })}
+          {workspaces.length === 0 && (
+            <p className="workspace-empty">
+              {loadingWorkspaces ? "正在恢复上次的工作区…" : "还没有工作区，先打开一个本地文件夹。"}
+            </p>
+          )}
+        </div>
+        <button className="workspace-add" onClick={onOpenFolder} disabled={loadingWorkspaces}>
+          <FolderPlus size={15} />
+          <span>打开新文件夹</span>
         </button>
+      </div>
+
+      <div className="sidebar-divider" />
+
+      <div className="file-panel-heading">
+        <div>
+          <span className="file-panel-eyebrow">MARKDOWN 文件</span>
+          <strong>{activeWorkspace?.name ?? "未选择工作区"}</strong>
+        </div>
+        <span className="file-count">{sourceFiles.length}</span>
       </div>
 
       <div className="sidebar-search">
@@ -44,19 +109,15 @@ export function Sidebar({ folder, recentFiles, activePath, onOpenFolder, onOpenF
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="筛选文件"
-          aria-label="筛选文件"
+          placeholder="筛选当前工作区"
+          aria-label="筛选当前工作区文件"
+          disabled={!activeWorkspace}
         />
         {query && (
           <button onClick={() => setQuery("")} aria-label="清空筛选">
             <X size={13} />
           </button>
         )}
-      </div>
-
-      <div className="file-list-heading">
-        <span>{folder ? "Markdown 文件" : "最近打开"}</span>
-        <span className="file-count">{sourceFiles.length}</span>
       </div>
 
       <div className="file-list" role="list">
@@ -82,11 +143,23 @@ export function Sidebar({ folder, recentFiles, activePath, onOpenFolder, onOpenF
         {files.length === 0 && (
           <div className="file-list-empty">
             <FileText size={25} strokeWidth={1.4} />
-            <p>{query ? "没有匹配的文件" : folder ? "这里还没有 Markdown 文件" : "打开的文件会出现在这里"}</p>
-            {!query && !folder && <span>打开文件或选择文件夹开始</span>}
+            <p>
+              {!activeWorkspace
+                ? "从上方选择一个工作区"
+                : query
+                  ? "没有匹配的文件"
+                  : "这个工作区还没有 Markdown 文件"}
+            </p>
+            {!query && (
+              <span>
+                {activeWorkspace
+                  ? "在文件夹中添加 .md 文件后重新选择它"
+                  : "点击「打开新文件夹」添加本地文件夹"}
+              </span>
+            )}
           </div>
         )}
-        {folder?.truncated && !query && (
+        {activeWorkspace?.truncated && !query && (
           <p className="file-list-limit">仅显示前 500 个文件</p>
         )}
       </div>

@@ -20,6 +20,7 @@ export default defineConfig({
           "codemirror-core": ["@codemirror/view", "@codemirror/state"],
           "codemirror-language": ["@uiw/react-codemirror", "@codemirror/lang-markdown", "@codemirror/language", "@codemirror/search"],
           "markdown-preview": ["react-markdown", "remark-gfm", "rehype-highlight"],
+          "markdown-html": ["rehype-raw", "rehype-sanitize"],
         },
       },
     },

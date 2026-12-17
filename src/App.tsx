@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
+import type { EditorView } from "@codemirror/view";
 import {
   AlertCircle,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -24,20 +26,24 @@ import {
   SaveAll,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EditorPane } from "./components/EditorPane";
+import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { EditorPane, type EditorScrollMetrics } from "./components/EditorPane";
 import { MarkdownPreview } from "./components/MarkdownPreview";
+import { MarkdownToolbar } from "./components/MarkdownToolbar";
+import { ReadingView } from "./components/ReadingView";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { Welcome } from "./components/Welcome";
+import { applyMarkdownCommand, type MarkdownCommand } from "./formatting";
 import type {
   DocumentState,
-  FileEntry,
   FileMetadata,
   FolderContents,
   MarkdownDocument,
   ToastState,
   ViewMode,
+  Workspace,
+  WorkspaceState,
 } from "./types";
 
 const MARKDOWN_FILTERS = [{ name: "Markdown", extensions: ["md", "markdown"] }];
@@ -52,10 +58,21 @@ function countWords(content: string): number {
   return latinWords + cjkCharacters;
 }
 
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/\/+$/, "").toLocaleLowerCase();
+}
+
+function isPathInside(filePath: string, rootPath: string): boolean {
+  const file = normalizePath(filePath);
+  const root = normalizePath(rootPath);
+  return file === root || file.startsWith(`${root}/`);
+}
+
 export default function App() {
   const [document, setDocument] = useState<DocumentState | null>(null);
-  const [folder, setFolder] = useState<FolderContents | null>(null);
-  const [recentFiles, setRecentFiles] = useState<FileEntry[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWorkspacePath, setActiveWorkspacePath] = useState<string | null>(null);
+  const [workspacesHydrated, setWorkspacesHydrated] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [busy, setBusy] = useState<"open" | "save" | "folder" | null>(null);
@@ -64,6 +81,9 @@ export default function App() {
   const documentRef = useRef<DocumentState | null>(null);
   const dirtyRef = useRef(false);
   const allowCloseRef = useRef(false);
+  const editorViewRef = useRef<EditorView | null>(null);
+  const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollSyncRef = useRef<{ source: "editor" | "preview"; until: number } | null>(null);
 
   const isDirty = document ? document.content !== document.savedContent : false;
 
@@ -126,8 +146,80 @@ export default function App() {
     };
   }, []);
 
-  const addRecentFile = useCallback((file: FileEntry) => {
-    setRecentFiles((current) => [file, ...current.filter((item) => item.path !== file.path)].slice(0, 30));
+  useEffect(() => {
+    let cancelled = false;
+
+    const restoreWorkspaces = async () => {
+      try {
+        const saved = await invoke<WorkspaceState>("load_workspace_state");
+        const restored = await Promise.all(
+          saved.workspaces.map(async (workspace): Promise<Workspace | null> => {
+            try {
+              const contents = await invoke<FolderContents>("list_markdown_files", { path: workspace.path });
+              return {
+                path: contents.path,
+                name: contents.name,
+                files: contents.files,
+                truncated: contents.truncated,
+              };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+
+        const available = restored.filter((workspace): workspace is Workspace => workspace !== null);
+        setWorkspaces(available);
+        const preferred = available.find((workspace) => workspace.path === saved.activeWorkspacePath);
+        setActiveWorkspacePath(preferred?.path ?? available[0]?.path ?? null);
+        if (available.length < saved.workspaces.length) {
+          showToast(`${saved.workspaces.length - available.length} 个工作区无法访问，已跳过`, "info");
+        }
+      } catch (error) {
+        if (!cancelled) showToast(`恢复工作区失败：${errorMessage(error)}`, "error");
+      } finally {
+        if (!cancelled) setWorkspacesHydrated(true);
+      }
+    };
+
+    void restoreWorkspaces();
+    return () => {
+      cancelled = true;
+    };
+  }, [showToast]);
+
+  useEffect(() => {
+    if (!workspacesHydrated) return;
+    const state: WorkspaceState = {
+      workspaces: workspaces.map(({ path, name }) => ({ path, name })),
+      activeWorkspacePath: workspaces.some((workspace) => workspace.path === activeWorkspacePath)
+        ? activeWorkspacePath
+        : null,
+    };
+    void invoke("save_workspace_state", { state }).catch((error) => {
+      showToast(`保存工作区记录失败：${errorMessage(error)}`, "error");
+    });
+  }, [workspaces, activeWorkspacePath, workspacesHydrated, showToast]);
+
+  const refreshWorkspace = useCallback(async (workspacePath: string) => {
+    try {
+      const contents = await invoke<FolderContents>("list_markdown_files", { path: workspacePath });
+      setWorkspaces((current) =>
+        current.map((workspace) =>
+          workspace.path === workspacePath
+            ? {
+                path: contents.path,
+                name: contents.name,
+                files: contents.files,
+                truncated: contents.truncated,
+              }
+            : workspace,
+        ),
+      );
+    } catch {
+      // Keep the previous file list when a background refresh fails.
+    }
   }, []);
 
   const loadDocument = useCallback(async (path: string, checkUnsaved = true) => {
@@ -143,19 +235,14 @@ export default function App() {
         size: loaded.size,
         modified: loaded.modified,
       });
-      addRecentFile({
-        path: loaded.path,
-        name: loaded.name,
-        parent: "",
-        size: loaded.size,
-        modified: loaded.modified,
-      });
+      const owner = workspaces.find((workspace) => isPathInside(loaded.path, workspace.path));
+      if (owner) setActiveWorkspacePath(owner.path);
     } catch (error) {
       showToast(errorMessage(error), "error");
     } finally {
       setBusy(null);
     }
-  }, [addRecentFile, confirmDiscard, showToast]);
+  }, [confirmDiscard, showToast, workspaces]);
 
   const openFile = useCallback(async () => {
     if (busy || !(await confirmDiscard())) return;
@@ -173,24 +260,46 @@ export default function App() {
   }, [busy, confirmDiscard, loadDocument, showToast]);
 
   const openFolder = useCallback(async () => {
-    if (busy) return;
+    if (busy || !workspacesHydrated) return;
     try {
       const selected = await open({
-        title: "选择 Markdown 工作区",
+        title: "添加 Markdown 工作区",
         multiple: false,
         directory: true,
       });
       if (typeof selected !== "string") return;
       setBusy("folder");
       const contents = await invoke<FolderContents>("list_markdown_files", { path: selected });
-      setFolder(contents);
-      showToast(`已载入 ${contents.files.length} 个 Markdown 文件`, "success");
+      const existing = workspaces.find(
+        (workspace) => normalizePath(workspace.path) === normalizePath(contents.path),
+      );
+      if (existing) {
+        setActiveWorkspacePath(existing.path);
+        showToast("这个文件夹已经在工作区列表中", "info");
+        return;
+      }
+      setWorkspaces((current) => [...current, { ...contents }]);
+      setActiveWorkspacePath(contents.path);
+      showToast(`已添加工作区「${contents.name}」，发现 ${contents.files.length} 个文档`, "success");
     } catch (error) {
       showToast(errorMessage(error), "error");
     } finally {
       setBusy(null);
     }
-  }, [busy, showToast]);
+  }, [busy, showToast, workspaces, workspacesHydrated]);
+
+  const removeWorkspace = useCallback((workspacePath: string) => {
+    const index = workspaces.findIndex((workspace) => workspace.path === workspacePath);
+    if (index < 0) return;
+    const removed = workspaces[index];
+    const remaining = workspaces.filter((workspace) => workspace.path !== workspacePath);
+    setWorkspaces(remaining);
+    if (activeWorkspacePath === workspacePath) {
+      const next = remaining[Math.min(index, remaining.length - 1)];
+      setActiveWorkspacePath(next?.path ?? null);
+    }
+    showToast(`已从列表移除「${removed.name}」，本地文件不受影响`, "info");
+  }, [activeWorkspacePath, showToast, workspaces]);
 
   const newDocument = useCallback(async () => {
     if (busy || !(await confirmDiscard())) return;
@@ -233,29 +342,94 @@ export default function App() {
         size: metadata.size,
         modified: metadata.modified,
       } : current);
-      addRecentFile({
-        path: metadata.path,
-        name: metadata.name,
-        parent: "",
-        size: metadata.size,
-        modified: metadata.modified,
-      });
       showToast(`已保存 ${metadata.name}`, "success");
 
-      if (folder) {
-        try {
-          const contents = await invoke<FolderContents>("list_markdown_files", { path: folder.path });
-          setFolder(contents);
-        } catch {
-          // Saving succeeded; a folder refresh failure should not overwrite that result.
-        }
+      const owner = workspaces.find((workspace) => isPathInside(metadata.path, workspace.path));
+      if (owner) {
+        await refreshWorkspace(owner.path);
+        setActiveWorkspacePath(owner.path);
       }
     } catch (error) {
       showToast(errorMessage(error), "error");
     } finally {
       setBusy(null);
     }
-  }, [addRecentFile, busy, document, folder, showToast]);
+  }, [busy, document, refreshWorkspace, showToast, workspaces]);
+
+  const handleFormat = useCallback((command: MarkdownCommand) => {
+    const view = editorViewRef.current;
+    if (view) applyMarkdownCommand(view, command);
+  }, []);
+
+  const syncScroll = useCallback((
+    source: "editor" | "preview",
+    from: { scrollTop: number; scrollHeight: number; clientHeight: number },
+    to: HTMLElement,
+  ) => {
+    const now = performance.now();
+    const lock = scrollSyncRef.current;
+    if (lock && lock.source !== source && now < lock.until) return;
+
+    const maxFrom = from.scrollHeight - from.clientHeight;
+    const maxTo = to.scrollHeight - to.clientHeight;
+    if (maxFrom <= 0 || maxTo <= 0) return;
+
+    const ratio = Math.min(1, Math.max(0, from.scrollTop / maxFrom));
+    scrollSyncRef.current = { source, until: now + 160 };
+    to.scrollTop = ratio * maxTo;
+  }, []);
+
+  const handleEditorScroll = useCallback((metrics: EditorScrollMetrics) => {
+    if (viewMode !== "split") return;
+    const preview = previewScrollRef.current;
+    if (preview) syncScroll("editor", metrics, preview);
+  }, [syncScroll, viewMode]);
+
+  const handlePreviewScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    if (viewMode !== "split") return;
+    const editor = editorViewRef.current?.scrollDOM;
+    if (editor) syncScroll("preview", event.currentTarget, editor);
+  }, [syncScroll, viewMode]);
+
+  const handleEditorReady = useCallback((view: EditorView | null) => {
+    editorViewRef.current = view;
+    if (!view || viewMode !== "split") return;
+    window.requestAnimationFrame(() => {
+      if (editorViewRef.current === view && previewScrollRef.current) {
+        syncScroll("editor", view.scrollDOM, previewScrollRef.current);
+      }
+    });
+  }, [syncScroll, viewMode]);
+
+  const scrollToPreviewAnchor = useCallback((anchorId: string) => {
+    const container = previewScrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`#${CSS.escape(anchorId)}`);
+    if (!target) return;
+    const targetTop =
+      target.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop -
+      24;
+    container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    if (viewMode !== "split") return;
+    let outerFrame = 0;
+    let innerFrame = 0;
+    outerFrame = window.requestAnimationFrame(() => {
+      innerFrame = window.requestAnimationFrame(() => {
+        const editor = editorViewRef.current?.scrollDOM;
+        const preview = previewScrollRef.current;
+        if (editor && preview) syncScroll("editor", editor, preview);
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(outerFrame);
+      window.cancelAnimationFrame(innerFrame);
+    };
+  }, [syncScroll, viewMode]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -271,9 +445,9 @@ export default function App() {
       } else if (key === "s") {
         event.preventDefault();
         void saveDocument(event.shiftKey);
-      } else if (key === "1" || key === "2" || key === "3") {
+      } else if (key === "1" || key === "2" || key === "3" || key === "4") {
         event.preventDefault();
-        setViewMode(key === "1" ? "edit" : key === "2" ? "split" : "preview");
+        setViewMode(key === "1" ? "edit" : key === "2" ? "split" : key === "3" ? "preview" : "reading");
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -310,7 +484,7 @@ export default function App() {
             <button className="toolbar-button" onClick={() => void openFile()} disabled={busy !== null} title="打开文件 (Ctrl+O)">
               <FileUp size={16} /><span>打开</span>
             </button>
-            <button className="toolbar-button toolbar-folder" onClick={() => void openFolder()} disabled={busy !== null}>
+            <button className="toolbar-button toolbar-folder" onClick={() => void openFolder()} disabled={busy !== null || !workspacesHydrated}>
               <FolderOpen size={16} /><span>打开文件夹</span>
             </button>
           </div>
@@ -334,10 +508,13 @@ export default function App() {
       <div className="app-body">
         {!sidebarCollapsed && (
           <Sidebar
-            folder={folder}
-            recentFiles={recentFiles}
+            workspaces={workspaces}
+            activeWorkspacePath={activeWorkspacePath}
             activePath={document?.path ?? null}
+            loadingWorkspaces={!workspacesHydrated}
+            onSelectWorkspace={setActiveWorkspacePath}
             onOpenFolder={() => void openFolder()}
+            onRemoveWorkspace={removeWorkspace}
             onOpenFile={(path) => void loadDocument(path)}
           />
         )}
@@ -370,34 +547,53 @@ export default function App() {
                   <button className={viewMode === "preview" ? "active" : ""} onClick={() => setViewMode("preview")} title="预览视图 (Ctrl+3)">
                     <Eye size={15} /><span>预览</span>
                   </button>
+                  <button className={viewMode === "reading" ? "active" : ""} onClick={() => setViewMode("reading")} title="阅读模式 (Ctrl+4)">
+                    <BookOpen size={15} /><span>阅读</span>
+                  </button>
                 </div>
               </div>
 
               <section className={`editor-workspace mode-${viewMode}`}>
-                {viewMode !== "preview" && (
+                {(viewMode === "edit" || viewMode === "split") && (
                   <div className="workspace-pane editor-pane">
                     <div className="pane-heading">
                       <span><Code2 size={13} /> MARKDOWN</span>
                       <span className="pane-hint">Ctrl F 查找</span>
                     </div>
+                    <MarkdownToolbar onCommand={handleFormat} />
                     <div className="editor-container">
                       <EditorPane
                         content={document.content}
                         onChange={(content) => setDocument((current) => current ? { ...current, content } : current)}
+                        onScroll={handleEditorScroll}
+                        onViewReady={handleEditorReady}
                       />
                     </div>
                   </div>
                 )}
-                {viewMode !== "edit" && (
+                {(viewMode === "split" || viewMode === "preview") && (
                   <div className="workspace-pane preview-pane">
                     <div className="pane-heading">
                       <span><Eye size={13} /> 实时预览</span>
                       <span className="preview-live"><i /> LIVE</span>
                     </div>
-                    <div className="preview-scroll">
-                      <MarkdownPreview content={document.content} />
+                    <div
+                      className="preview-scroll"
+                      ref={previewScrollRef}
+                      onScroll={handlePreviewScroll}
+                    >
+                      <MarkdownPreview
+                        content={document.content}
+                        onInternalLinkClick={scrollToPreviewAnchor}
+                      />
                     </div>
                   </div>
+                )}
+                {viewMode === "reading" && (
+                  <ReadingView
+                    key={document.path ?? "untitled"}
+                    content={document.content}
+                  />
                 )}
               </section>
             </>

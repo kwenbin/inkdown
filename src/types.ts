@@ -28,6 +28,23 @@ export interface FolderContents {
   truncated: boolean;
 }
 
+export interface Workspace {
+  path: string;
+  name: string;
+  files: FileEntry[];
+  truncated: boolean;
+}
+
+export interface WorkspaceRef {
+  path: string;
+  name: string;
+}
+
+export interface WorkspaceState {
+  workspaces: WorkspaceRef[];
+  activeWorkspacePath: string | null;
+}
+
 export interface DocumentState {
   path: string | null;
   name: string;
@@ -37,7 +54,7 @@ export interface DocumentState {
   modified: number | null;
 }
 
-export type ViewMode = "edit" | "split" | "preview";
+export type ViewMode = "edit" | "split" | "preview" | "reading";
 
 export interface ToastState {
   id: number;

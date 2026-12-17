@@ -13,6 +13,7 @@ const shortcuts = [
   ["编辑视图", "Ctrl + 1"],
   ["分屏视图", "Ctrl + 2"],
   ["预览视图", "Ctrl + 3"],
+  ["阅读模式", "Ctrl + 4"],
 ];
 
 export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {

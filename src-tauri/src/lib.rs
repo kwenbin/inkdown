@@ -1,7 +1,8 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use tauri::Manager;
 
 const MAX_LIST_DEPTH: usize = 6;
 const MAX_LIST_FILES: usize = 500;
@@ -42,6 +43,57 @@ struct FolderContents {
     name: String,
     files: Vec<FileEntry>,
     truncated: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceRef {
+    path: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceState {
+    #[serde(default)]
+    workspaces: Vec<WorkspaceRef>,
+    #[serde(default)]
+    active_workspace_path: Option<String>,
+}
+
+fn workspace_state_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("无法定位应用配置目录：{error}"))?;
+    fs::create_dir_all(&config_dir).map_err(|error| format!("无法创建应用配置目录：{error}"))?;
+    Ok(config_dir.join("workspaces.json"))
+}
+
+#[tauri::command]
+fn load_workspace_state(app: tauri::AppHandle) -> Result<WorkspaceState, String> {
+    let state_file = workspace_state_file(&app)?;
+    match fs::read_to_string(&state_file) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|error| format!("工作区记录格式无效：{error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(WorkspaceState::default())
+        }
+        Err(error) => Err(format!("无法读取工作区记录：{error}")),
+    }
+}
+
+#[tauri::command]
+fn save_workspace_state(
+    app: tauri::AppHandle,
+    state: WorkspaceState,
+) -> Result<(), String> {
+    let state_file = workspace_state_file(&app)?;
+    let serialized = serde_json::to_string_pretty(&state)
+        .map_err(|error| format!("无法序列化工作区记录：{error}"))?;
+    fs::write(&state_file, serialized.as_bytes())
+        .map_err(|error| format!("无法保存工作区记录：{error}"))
 }
 
 fn validate_markdown_path(path: &Path) -> Result<(), String> {
@@ -236,7 +288,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_markdown_file,
             write_markdown_file,
-            list_markdown_files
+            list_markdown_files,
+            load_workspace_state,
+            save_workspace_state
         ])
         .run(tauri::generate_context!())
         .expect("error while running Inkdown");

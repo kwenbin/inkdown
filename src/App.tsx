@@ -550,6 +550,9 @@ export default function App() {
       } else if (key === "s") {
         event.preventDefault();
         void saveDocument(event.shiftKey);
+      } else if (key === "w") {
+        event.preventDefault();
+        void closeDocument();
       } else if (key === "1" || key === "2" || key === "3" || key === "4") {
         event.preventDefault();
         setViewMode(key === "1" ? "edit" : key === "2" ? "split" : key === "3" ? "preview" : "reading");
@@ -557,7 +560,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [newDocument, openFile, saveDocument, tableEditorOpen]);
+  }, [closeDocument, newDocument, openFile, saveDocument, tableEditorOpen]);
 
   const statistics = useMemo(() => ({
     lines: document?.content ? document.content.split(/\r\n|\r|\n/).length : 0,
@@ -592,7 +595,7 @@ export default function App() {
             <button className="toolbar-button toolbar-folder" onClick={() => void openFolder()} disabled={busy !== null || !workspacesHydrated}>
               <FolderOpen size={16} /><span>打开文件夹</span>
             </button>
-            <button className="toolbar-button toolbar-close-document" onClick={() => void closeDocument()} disabled={!document || busy !== null} title="关闭当前文件（有未保存修改时会提醒）">
+            <button className="toolbar-button toolbar-close-document" onClick={() => void closeDocument()} disabled={!document || busy !== null} title="关闭当前文件 (Ctrl+W)，有未保存修改时会提醒">
               <FileX size={16} /><span>关闭当前文件</span>
             </button>
           </div>

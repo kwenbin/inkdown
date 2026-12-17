@@ -1,4 +1,9 @@
-import { memo } from "react";
+import dockerfile from "highlight.js/lib/languages/dockerfile";
+import http from "highlight.js/lib/languages/http";
+import nginx from "highlight.js/lib/languages/nginx";
+import powershell from "highlight.js/lib/languages/powershell";
+import { common } from "lowlight";
+import { Children, isValidElement, memo, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeRaw from "rehype-raw";
@@ -7,6 +12,84 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import "highlight.js/styles/github.css";
 import { markdownSanitizeSchema, rehypeHeadingIds } from "../markdown";
+
+const highlightLanguages = {
+  ...common,
+  dockerfile,
+  http,
+  nginx,
+  powershell,
+};
+
+const LANGUAGE_NAMES: Record<string, string> = {
+  bash: "Bash",
+  shell: "Shell",
+  sh: "Shell",
+  zsh: "Zsh",
+  powershell: "PowerShell",
+  ps1: "PowerShell",
+  pwsh: "PowerShell",
+  dos: "Batch",
+  bat: "Batch",
+  cmd: "Batch",
+  dockerfile: "Dockerfile",
+  docker: "Dockerfile",
+  nginx: "Nginx",
+  http: "HTTP",
+  toml: "TOML",
+  html: "HTML",
+  xml: "XML",
+  svg: "SVG",
+  css: "CSS",
+  scss: "SCSS",
+  less: "LESS",
+  js: "JavaScript",
+  javascript: "JavaScript",
+  jsx: "JSX",
+  ts: "TypeScript",
+  typescript: "TypeScript",
+  tsx: "TSX",
+  json: "JSON",
+  jsonc: "JSON",
+  python: "Python",
+  py: "Python",
+  java: "Java",
+  kotlin: "Kotlin",
+  c: "C",
+  cpp: "C++",
+  csharp: "C#",
+  cs: "C#",
+  go: "Go",
+  rust: "Rust",
+  rs: "Rust",
+  sql: "SQL",
+  yaml: "YAML",
+  yml: "YAML",
+  markdown: "Markdown",
+  md: "Markdown",
+  diff: "Diff",
+  ini: "INI",
+  vbnet: "VB.NET",
+  wasm: "WebAssembly",
+  plaintext: "纯文本",
+  text: "纯文本",
+  txt: "纯文本",
+};
+
+function codeLanguageLabel(rawLanguage: string | undefined): string {
+  if (!rawLanguage) return "纯文本";
+  const key = rawLanguage.toLocaleLowerCase();
+  return LANGUAGE_NAMES[key] ?? rawLanguage.toLocaleUpperCase();
+}
+
+function getCodeLanguage(children: ReactNode): string {
+  const codeElement = Children.toArray(children).find(
+    (child): child is ReactElement<{ className?: string }> => isValidElement(child),
+  );
+  const className = codeElement?.props.className ?? "";
+  const match = /(?:language|lang)-([a-z0-9_+#.-]+)/i.exec(className);
+  return codeLanguageLabel(match?.[1].toLowerCase());
+}
 
 interface MarkdownPreviewProps {
   content: string;
@@ -53,7 +136,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           rehypeRaw,
           [rehypeSanitize, markdownSanitizeSchema],
           rehypeHeadingIds,
-          rehypeHighlight,
+          [rehypeHighlight, { detect: false, languages: highlightLanguages, aliases: { ini: "toml" } }],
         ]}
         components={{
           p: ({ node, ...props }) => <p {...props} {...sourceLineAttributes(node)} />,
@@ -67,7 +150,18 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           ul: ({ node, ...props }) => <ul {...props} {...sourceLineAttributes(node)} />,
           ol: ({ node, ...props }) => <ol {...props} {...sourceLineAttributes(node)} />,
           li: ({ node, ...props }) => <li {...props} {...sourceLineAttributes(node)} />,
-          pre: ({ node, ...props }) => <pre {...props} {...sourceLineAttributes(node)} />,
+          pre: ({ node, children, ...props }) => {
+            const language = getCodeLanguage(children);
+            return (
+              <figure className="code-block" data-code-language={language}>
+                <figcaption className="code-block-header">
+                  <span className="code-block-dots" aria-hidden="true"><i /><i /><i /></span>
+                  <span className="code-language-label" title={`代码语言：${language}`}>{language}</span>
+                </figcaption>
+                <pre {...props} {...sourceLineAttributes(node)}>{children}</pre>
+              </figure>
+            );
+          },
           table: ({ node, ...props }) => <table {...props} {...sourceLineAttributes(node)} />,
           hr: ({ node, ...props }) => <hr {...props} {...sourceLineAttributes(node)} />,
           a: ({ node, href, children, ...props }) => {

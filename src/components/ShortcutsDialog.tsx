@@ -9,6 +9,7 @@ const shortcuts = [
   ["打开文件", "Ctrl + O"],
   ["保存", "Ctrl + S"],
   ["另存为", "Ctrl + Shift + S"],
+  ["关闭当前文件", "Ctrl + W"],
   ["查找与替换", "Ctrl + F"],
   ["编辑视图", "Ctrl + 1"],
   ["分屏视图", "Ctrl + 2"],

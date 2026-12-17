@@ -191,9 +191,9 @@ async fn export_pdf_with_webview2(
     use std::time::Duration;
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{ICoreWebView2Environment6, ICoreWebView2_7},
-        CoTaskMemPWSTR, PrintToPdfCompletedHandler,
+        PrintToPdfCompletedHandler,
     };
-    use windows::core::Interface;
+    use windows::core::{HSTRING, Interface};
 
     let output = output_path.to_string_lossy().into_owned();
     let (sender, receiver) = mpsc::channel::<Result<(), String>>();
@@ -247,8 +247,7 @@ async fn export_pdf_with_webview2(
                         .cast()
                         .map_err(|error| format!("当前 WebView2 缺少 PrintToPdf 接口：{error}"))?;
 
-                    let output_wide = CoTaskMemPWSTR::from(output.as_str());
-                    let output_ref = output_wide.as_ref();
+                    let output_wide = HSTRING::from(output.as_str());
                     let completion_sender = sender_for_call.clone();
                     let handler = PrintToPdfCompletedHandler::create(Box::new(
                         move |result_code, success| {
@@ -265,7 +264,7 @@ async fn export_pdf_with_webview2(
                     ));
 
                     core7
-                        .PrintToPdf(output_ref.as_pcwstr(), &settings, &handler)
+                        .PrintToPdf(&output_wide, &settings, &handler)
                         .map_err(|error| format!("无法启动原生 PDF 导出：{error}"))?;
                 }
                 Ok(())

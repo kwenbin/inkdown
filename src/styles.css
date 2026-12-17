@@ -1017,10 +1017,6 @@ a {
   border-radius: 0;
 }
 
-.pdf-export-stage .markdown-body .code-block {
-  break-inside: avoid;
-}
-
 .markdown-body pre code {
   padding: 0;
   color: inherit;
@@ -2529,27 +2525,9 @@ a {
   background: #a1462d;
 }
 
-/* PDF export staging (rendered off-canvas, captured by html2canvas) */
-.pdf-export-stage {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: -10;
-  width: 794px;
-  background: #fff;
-  pointer-events: none;
-}
-
-.pdf-export-stage .markdown-body {
-  width: 794px;
-  max-width: none;
-  margin: 0;
-  padding: 58px 56px 0;
-  color: #34363a;
-  background: #fff;
-  font-size: 14px;
-  line-height: 1.85;
-  overflow-wrap: break-word;
+/* Print-only copy used by WebView2 PrintToPdf (hidden on screen) */
+.pdf-print-root {
+  display: none;
 }
 
 @media (max-width: 1120px) {
@@ -2639,5 +2617,174 @@ a {
 
   .welcome-shortcuts {
     margin-top: 17px;
+  }
+}
+
+@media print {
+  html,
+  body {
+    width: auto !important;
+    height: auto !important;
+    min-width: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body > #root {
+    display: none !important;
+  }
+
+  .pdf-print-root {
+    display: block !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  .pdf-print-root .preview-empty {
+    display: none !important;
+  }
+
+  .pdf-print-root .markdown-body {
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    color: #303239 !important;
+    background: #fff !important;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif !important;
+    font-size: 10.5pt !important;
+    line-height: 1.78 !important;
+    overflow-wrap: break-word;
+  }
+
+  .pdf-print-root .markdown-body,
+  .pdf-print-root .markdown-body * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .pdf-print-root .markdown-body > :first-child {
+    margin-top: 0 !important;
+  }
+
+  .pdf-print-root .markdown-body h1,
+  .pdf-print-root .markdown-body h2,
+  .pdf-print-root .markdown-body h3,
+  .pdf-print-root .markdown-body h4,
+  .pdf-print-root .markdown-body h5,
+  .pdf-print-root .markdown-body h6 {
+    break-after: avoid-page;
+    page-break-after: avoid;
+  }
+
+  .pdf-print-root .markdown-body h1 {
+    margin: 0 0 0.62em;
+    padding-bottom: 0.38em;
+    font-size: 23pt;
+    line-height: 1.35;
+  }
+
+  .pdf-print-root .markdown-body h2 {
+    margin: 1.35em 0 0.48em;
+    padding-bottom: 0.3em;
+    font-size: 15.5pt;
+    line-height: 1.4;
+  }
+
+  .pdf-print-root .markdown-body h3 {
+    margin: 1.2em 0 0.42em;
+    font-size: 12.5pt;
+    line-height: 1.45;
+  }
+
+  .pdf-print-root .markdown-body h4 {
+    margin: 1.1em 0 0.35em;
+    font-size: 11pt;
+    line-height: 1.5;
+  }
+
+  .pdf-print-root .markdown-body p {
+    margin: 0.68em 0;
+    orphans: 3;
+    widows: 3;
+  }
+
+  .pdf-print-root .markdown-body ul,
+  .pdf-print-root .markdown-body ol {
+    margin: 0.55em 0;
+  }
+
+  .pdf-print-root .markdown-body li {
+    margin: 0.16em 0;
+  }
+
+  .pdf-print-root .markdown-body blockquote,
+  .pdf-print-root .markdown-body .code-block,
+  .pdf-print-root .markdown-body img {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .pdf-print-root .markdown-body blockquote {
+    margin: 0.95em 0;
+    padding: 6px 14px;
+  }
+
+  .pdf-print-root .markdown-body code {
+    font-size: 8.8pt;
+  }
+
+  .pdf-print-root .markdown-body .code-block {
+    margin: 0.95em 0;
+  }
+
+  .pdf-print-root .markdown-body .code-block-header {
+    height: 23px;
+    padding: 0 9px 0 11px;
+  }
+
+  .pdf-print-root .markdown-body .code-block pre {
+    margin: 0;
+    padding: 10px 13px 11px;
+    overflow: visible !important;
+    white-space: pre-wrap !important;
+    word-break: break-word;
+  }
+
+  .pdf-print-root .markdown-body .code-block pre code {
+    font-size: 8.3pt;
+    line-height: 1.65;
+  }
+
+  .pdf-print-root .markdown-body table {
+    width: 100%;
+    margin: 0.95em 0;
+    font-size: 8.8pt;
+    break-inside: auto;
+  }
+
+  .pdf-print-root .markdown-body tr {
+    break-inside: avoid-page;
+    page-break-inside: avoid;
+  }
+
+  .pdf-print-root .markdown-body th,
+  .pdf-print-root .markdown-body td {
+    padding: 5px 7px;
+  }
+
+  .pdf-print-root .markdown-body a {
+    color: #a64d32 !important;
+    text-decoration: none;
+  }
+
+  .pdf-print-root .markdown-body img {
+    max-width: 100%;
+    max-height: 220mm;
+    object-fit: contain;
   }
 }

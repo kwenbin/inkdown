@@ -182,32 +182,173 @@ fn validate_markdown_file_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+async fn export_pdf_with_webview2(
+    window: &tauri::WebviewWindow,
+    output_path: &Path,
+) -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{ICoreWebView2Environment6, ICoreWebView2_7},
+        CoTaskMemPWSTR, PrintToPdfCompletedHandler,
+    };
+    use windows::core::Interface;
+
+    let output = output_path.to_string_lossy().into_owned();
+    let (sender, receiver) = mpsc::channel::<Result<(), String>>();
+    let sender_for_call = sender.clone();
+
+    window
+        .with_webview(move |webview| {
+            let result = (|| -> Result<(), String> {
+                unsafe {
+                    let environment: ICoreWebView2Environment6 = webview
+                        .environment()
+                        .cast()
+                        .map_err(|error| format!("当前 WebView2 版本不支持原生 PDF 导出：{error}"))?;
+                    let settings = environment
+                        .CreatePrintSettings()
+                        .map_err(|error| format!("无法创建打印设置：{error}"))?;
+
+                    settings
+                        .SetPageWidth(210.0 / 25.4)
+                        .map_err(|error| format!("无法设置 PDF 页面宽度：{error}"))?;
+                    settings
+                        .SetPageHeight(297.0 / 25.4)
+                        .map_err(|error| format!("无法设置 PDF 页面高度：{error}"))?;
+                    settings
+                        .SetMarginTop(18.0 / 25.4)
+                        .map_err(|error| format!("无法设置 PDF 上边距：{error}"))?;
+                    settings
+                        .SetMarginBottom(18.0 / 25.4)
+                        .map_err(|error| format!("无法设置 PDF 下边距：{error}"))?;
+                    settings
+                        .SetMarginLeft(15.0 / 25.4)
+                        .map_err(|error| format!("无法设置 PDF 左边距：{error}"))?;
+                    settings
+                        .SetMarginRight(15.0 / 25.4)
+                        .map_err(|error| format!("无法设置 PDF 右边距：{error}"))?;
+                    settings
+                        .SetScaleFactor(1.0)
+                        .map_err(|error| format!("无法设置 PDF 缩放比例：{error}"))?;
+                    settings
+                        .SetShouldPrintBackgrounds(true)
+                        .map_err(|error| format!("无法启用 PDF 背景打印：{error}"))?;
+                    settings
+                        .SetShouldPrintHeaderAndFooter(false)
+                        .map_err(|error| format!("无法关闭 PDF 页眉页脚：{error}"))?;
+
+                    let core = webview
+                        .controller()
+                        .CoreWebView2()
+                        .map_err(|error| format!("无法访问 WebView2 内核：{error}"))?;
+                    let core7: ICoreWebView2_7 = core
+                        .cast()
+                        .map_err(|error| format!("当前 WebView2 缺少 PrintToPdf 接口：{error}"))?;
+
+                    let output_wide = CoTaskMemPWSTR::from(output.as_str());
+                    let output_ref = output_wide.as_ref();
+                    let completion_sender = sender_for_call.clone();
+                    let handler = PrintToPdfCompletedHandler::create(Box::new(
+                        move |result_code, success| {
+                            let outcome = if result_code.is_ok() && success {
+                                Ok(())
+                            } else {
+                                Err(format!(
+                                    "WebView2 未能完成 PDF 导出：{result_code:?}"
+                                ))
+                            };
+                            let _ = completion_sender.send(outcome);
+                            Ok(())
+                        },
+                    ));
+
+                    core7
+                        .PrintToPdf(output_ref.as_pcwstr(), &settings, &handler)
+                        .map_err(|error| format!("无法启动原生 PDF 导出：{error}"))?;
+                }
+                Ok(())
+            })();
+
+            if let Err(error) = result {
+                let _ = sender_for_call.send(Err(error));
+            }
+        })
+        .map_err(|error| format!("无法访问应用窗口：{error}"))?;
+
+    let waiting = tauri::async_runtime::spawn_blocking(move || {
+        receiver.recv_timeout(Duration::from_secs(120))
+    })
+    .await
+    .map_err(|error| format!("等待 PDF 导出任务失败：{error}"))?;
+
+    match waiting {
+        Ok(result) => result,
+        Err(_) => Err("生成 PDF 超时，请重试。".into()),
+    }
+}
+
+#[cfg(not(windows))]
+async fn export_pdf_with_webview2(
+    _window: &tauri::WebviewWindow,
+    _output_path: &Path,
+) -> Result<(), String> {
+    Err("原生 PDF 导出目前仅支持 Windows WebView2。".into())
+}
+
 #[tauri::command]
-fn write_pdf_file(path: String, bytes: Vec<u8>) -> Result<FileMetadata, String> {
-    let file_path = PathBuf::from(&path);
-    let is_pdf = file_path
+async fn export_webview_pdf(
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<FileMetadata, String> {
+    let selected_path = PathBuf::from(&path);
+    let is_pdf = selected_path
         .extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| extension.eq_ignore_ascii_case("pdf"))
         .unwrap_or(false);
-    if !is_pdf || file_path.file_name().is_none() {
+    if !is_pdf || selected_path.file_name().is_none() {
         return Err("请选择有效的 .pdf 文件名。".into());
     }
-    if !bytes.starts_with(b"%PDF-") {
-        return Err("导出的 PDF 数据无效。".into());
+
+    let absolute_path = std::path::absolute(&selected_path)
+        .map_err(|error| format!("无法解析 PDF 保存路径：{error}"))?;
+    let parent = absolute_path
+        .parent()
+        .ok_or_else(|| "请选择有效的 PDF 保存目录。".to_string())?;
+    if !parent.exists() {
+        fs::create_dir_all(parent).map_err(|error| format!("无法创建目标文件夹：{error}"))?;
     }
 
-    if let Some(parent) = file_path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            fs::create_dir_all(parent).map_err(|error| format!("无法创建目标文件夹：{error}"))?;
-        }
+    let stem = absolute_path
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".into());
+    let temporary_path = parent.join(format!(
+        ".{stem}.{}.inkdown-export.tmp.pdf",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&temporary_path);
+
+    if let Err(error) = export_pdf_with_webview2(&window, &temporary_path).await {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(error);
     }
 
-    fs::write(&file_path, &bytes).map_err(|error| format!("保存 PDF 失败：{error}"))?;
-    let metadata = fs::metadata(&file_path).map_err(|error| format!("无法读取保存结果：{error}"))?;
+    if !temporary_path.is_file() {
+        return Err("WebView2 未生成 PDF 输出文件。".into());
+    }
+    if let Err(error) = fs::rename(&temporary_path, &absolute_path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(format!("无法写入目标 PDF 文件：{error}"));
+    }
+
+    let metadata = fs::metadata(&absolute_path)
+        .map_err(|error| format!("无法读取 PDF 保存结果：{error}"))?;
     Ok(FileMetadata {
         path,
-        name: file_name(&file_path),
+        name: file_name(&selected_path),
         size: metadata.len(),
         modified: modified_timestamp(&metadata),
     })
@@ -319,7 +460,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_markdown_file,
             write_markdown_file,
-            write_pdf_file,
+            export_webview_pdf,
             list_markdown_files,
             load_workspace_state,
             save_workspace_state

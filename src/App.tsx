@@ -388,17 +388,20 @@ export default function App() {
     }
 
     setBusy("pdf");
+    let cleanupPrintDocument: (() => void) | null = null;
     try {
-      const { generatePreviewPdf } = await import("./pdfExport");
-      const pdfBytes = await generatePreviewPdf(document.content);
-      const metadata = await invoke<FileMetadata>("write_pdf_file", {
+      const { mountPrintDocument } = await import("./pdfPrint");
+      cleanupPrintDocument = await mountPrintDocument(document.content);
+      const metadata = await invoke<FileMetadata>("export_webview_pdf", {
         path: targetPath,
-        bytes: Array.from(pdfBytes),
       });
-      showToast(`预览已保存为 PDF：${metadata.name}`, "success");
+      cleanupPrintDocument();
+      cleanupPrintDocument = null;
+      showToast(`预览已保存为文本与矢量 PDF：${metadata.name}`, "success");
     } catch (error) {
       showToast(`保存 PDF 失败：${errorMessage(error)}`, "error");
     } finally {
+      cleanupPrintDocument?.();
       setBusy(null);
     }
   }, [busy, document, showToast]);

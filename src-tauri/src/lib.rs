@@ -131,6 +131,30 @@ fn file_name(path: &Path) -> String {
 }
 
 #[tauri::command]
+fn remove_replaced_markdown_file(old_path: String, new_path: String) -> Result<(), String> {
+    let old_file = PathBuf::from(&old_path);
+    let new_file = PathBuf::from(&new_path);
+    validate_markdown_file_path(&old_file)?;
+    validate_markdown_file_path(&new_file)?;
+    if normalize_for_compare(&old_file) == normalize_for_compare(&new_file) {
+        return Ok(());
+    }
+    if !new_file.is_file() {
+        return Err("新文件尚未保存成功，不能移除旧文件。".into());
+    }
+    let old_parent = old_file.parent().map(normalize_for_compare).unwrap_or_default();
+    let new_parent = new_file.parent().map(normalize_for_compare).unwrap_or_default();
+    if old_parent != new_parent || !old_file.is_file() {
+        return Err("仅允许替换同一文件夹中已另存成功的 Markdown 文件。".into());
+    }
+    fs::remove_file(&old_file).map_err(|error| format!("新文件已保存，但移除旧文件名失败：{error}"))
+}
+
+fn normalize_for_compare(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
+#[tauri::command]
 fn read_markdown_file(path: String) -> Result<MarkdownDocument, String> {
     let file_path = PathBuf::from(&path);
     validate_markdown_path(&file_path)?;
@@ -157,7 +181,7 @@ fn read_markdown_file(path: String) -> Result<MarkdownDocument, String> {
 }
 
 #[tauri::command]
-fn write_markdown_file(path: String, content: String) -> Result<FileMetadata, String> {
+fn write_markdown_file(path: String, content: String, create_new: Option<bool>) -> Result<FileMetadata, String> {
     let file_path = PathBuf::from(&path);
     validate_markdown_file_path(&file_path)?;
 
@@ -167,7 +191,24 @@ fn write_markdown_file(path: String, content: String) -> Result<FileMetadata, St
         }
     }
 
-    fs::write(&file_path, content.as_bytes()).map_err(|error| format!("保存文件失败：{error}"))?;
+    if create_new.unwrap_or(false) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file_path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    "目标文件名已存在，请更换文件名后再保存。".to_string()
+                } else {
+                    format!("保存文件失败：{error}")
+                }
+            })?;
+        file.write_all(content.as_bytes()).map_err(|error| format!("写入文件失败：{error}"))?;
+        file.sync_all().map_err(|error| format!("同步文件失败：{error}"))?;
+    } else {
+        fs::write(&file_path, content.as_bytes()).map_err(|error| format!("保存文件失败：{error}"))?;
+    }
     let metadata = fs::metadata(&file_path).map_err(|error| format!("无法读取保存结果：{error}"))?;
 
     Ok(FileMetadata {
@@ -470,9 +511,13 @@ pub fn run() {
             settings::load_app_settings,
             settings::save_app_settings,
             ai::fetch_ai_models,
-            ai::ai_completion,
+            ai::ai_completion_stream,
+            ai::web_search,
+            ai::web_fetch,
+            remove_replaced_markdown_file,
             history::list_document_versions,
             history::save_document_version,
+            history::move_document_history,
             history::delete_document_version
         ])
         .run(tauri::generate_context!())

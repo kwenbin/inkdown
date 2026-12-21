@@ -25,6 +25,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PenLine,
+  Plus,
   Save,
   SaveAll,
   Settings2,
@@ -60,8 +61,13 @@ import type {
 
 const MARKDOWN_FILTERS = [{ name: "Markdown", extensions: ["md", "markdown"] }];
 const DEFAULT_SETTINGS: AppSettings = {
-  providers: [], activeProviderId: null, confirmAiEdits: true, fontScale: 100, maxVersions: 10, aiPanelOpen: false,
+  providers: [], activeProviderId: null, confirmAiEdits: true, fontScale: 100, maxVersions: 10,
+  aiPanelOpen: false, aiFloating: false, aiFloatingPosition: null, webSearchKey: "",
 };
+const newDocumentId = () => crypto.randomUUID();
+function isDocumentDirty(document: DocumentState) {
+  return document.content !== document.savedContent || document.name !== document.savedName;
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -83,8 +89,14 @@ function isPathInside(filePath: string, rootPath: string): boolean {
   return file === root || file.startsWith(`${root}/`);
 }
 
+function siblingPath(filePath: string, name: string): string {
+  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  return `${filePath.slice(0, index + 1)}${name}`;
+}
+
 export default function App() {
-  const [document, setDocument] = useState<DocumentState | null>(null);
+  const [documents, setDocuments] = useState<DocumentState[]>([]);
+  const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspacePath, setActiveWorkspacePath] = useState<string | null>(null);
   const [workspacesHydrated, setWorkspacesHydrated] = useState(false);
@@ -100,19 +112,28 @@ export default function App() {
   const [tableEditorOpen, setTableEditorOpen] = useState(false);
   const [cursorLine, setCursorLine] = useState(1);
   const [editorReadyTick, setEditorReadyTick] = useState(0);
-  const documentRef = useRef<DocumentState | null>(null);
-  const dirtyRef = useRef(false);
+  const document = useMemo(
+    () => documents.find((item) => item.id === activeDocumentId) ?? null,
+    [activeDocumentId, documents],
+  );
+  const documentsRef = useRef<DocumentState[]>([]);
   const allowCloseRef = useRef(false);
   const editorViewRef = useRef<EditorView | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollSyncRef = useRef<{ source: "editor" | "preview"; until: number } | null>(null);
 
-  const isDirty = document ? document.content !== document.savedContent : false;
+  const isDirty = document ? isDocumentDirty(document) : false;
 
   useEffect(() => {
-    documentRef.current = document;
-    dirtyRef.current = isDirty;
-  }, [document, isDirty]);
+    documentsRef.current = documents;
+  }, [documents]);
+
+  const updateDocument = useCallback((id: string, update: (current: DocumentState) => DocumentState) => {
+    setDocuments((current) => current.map((item) => item.id === id ? update(item) : item));
+  }, []);
+  const updateActiveDocument = useCallback((update: (current: DocumentState) => DocumentState) => {
+    setDocuments((current) => current.map((item) => item.id === activeDocumentId ? update(item) : item));
+  }, [activeDocumentId]);
 
   const showToast = useCallback((message: string, type: ToastState["type"] = "info") => {
     setToast({ id: Date.now(), message, type });
@@ -156,29 +177,35 @@ export default function App() {
     if (!document?.path) setHistoryOpen(false);
   }, [document?.path]);
 
-  const confirmDiscard = useCallback(async () => {
-    if (!document || !isDirty) return true;
-    return ask(`“${document.name}”有尚未保存的修改。\n继续操作将丢失这些修改。`, {
+  useEffect(() => {
+    setCursorLine(1);
+  }, [activeDocumentId]);
+
+  const confirmDiscard = useCallback(async (target: DocumentState | null = document) => {
+    if (!target || !isDocumentDirty(target)) return true;
+    return ask(`“${target.name}”有尚未保存的修改。\n继续操作将丢失这些修改。`, {
       title: "未保存的更改",
       kind: "warning",
       okLabel: "放弃修改",
       cancelLabel: "继续编辑",
     });
-  }, [document, isDirty]);
+  }, [document]);
 
   useEffect(() => {
     const appWindow = getCurrentWindow();
     const unlisten = appWindow.onCloseRequested(async (event) => {
       if (allowCloseRef.current) return;
-
-      if (!documentRef.current || !dirtyRef.current) {
+      const dirty = documentsRef.current.filter(isDocumentDirty);
+      if (dirty.length === 0) {
         allowCloseRef.current = true;
         await appWindow.destroy();
         return;
       }
 
       event.preventDefault();
-      const discard = await ask("当前文档有未保存的修改，确定要关闭吗？", {
+      const discard = await ask(dirty.length === 1
+        ? `“${dirty[0].name}”有未保存的修改，确定要关闭吗？`
+        : `还有 ${dirty.length} 个文档未保存，确定要放弃修改并关闭吗？`, {
         title: "关闭 Inkdown",
         kind: "warning",
         okLabel: "放弃并关闭",
@@ -270,19 +297,30 @@ export default function App() {
     }
   }, []);
 
-  const loadDocument = useCallback(async (path: string, checkUnsaved = true) => {
-    if (checkUnsaved && !(await confirmDiscard())) return;
+  const loadDocument = useCallback(async (path: string) => {
+    if (busy) return;
+    const existing = documentsRef.current.find((item) => item.path && normalizePath(item.path) === normalizePath(path));
+    if (existing) {
+      setActiveDocumentId(existing.id);
+      const owner = workspaces.find((workspace) => existing.path && isPathInside(existing.path, workspace.path));
+      if (owner) setActiveWorkspacePath(owner.path);
+      return;
+    }
     setBusy("open");
     try {
       const loaded = await invoke<MarkdownDocument>("read_markdown_file", { path });
-      setDocument({
+      const opened: DocumentState = {
+        id: newDocumentId(),
         path: loaded.path,
         name: loaded.name,
+        savedName: loaded.name,
         content: loaded.content,
         savedContent: loaded.content,
         size: loaded.size,
         modified: loaded.modified,
-      });
+      };
+      setDocuments((current) => [...current, opened]);
+      setActiveDocumentId(opened.id);
       const owner = workspaces.find((workspace) => isPathInside(loaded.path, workspace.path));
       if (owner) setActiveWorkspacePath(owner.path);
     } catch (error) {
@@ -290,10 +328,10 @@ export default function App() {
     } finally {
       setBusy(null);
     }
-  }, [confirmDiscard, showToast, workspaces]);
+  }, [busy, showToast, workspaces]);
 
   const openFile = useCallback(async () => {
-    if (busy || !(await confirmDiscard())) return;
+    if (busy) return;
     try {
       const selected = await open({
         title: "打开 Markdown 文件",
@@ -301,11 +339,11 @@ export default function App() {
         directory: false,
         filters: MARKDOWN_FILTERS,
       });
-      if (typeof selected === "string") await loadDocument(selected, false);
+      if (typeof selected === "string") await loadDocument(selected);
     } catch (error) {
       showToast(errorMessage(error), "error");
     }
-  }, [busy, confirmDiscard, loadDocument, showToast]);
+  }, [busy, loadDocument, showToast]);
 
   const openFolder = useCallback(async () => {
     if (busy || !workspacesHydrated) return;
@@ -350,31 +388,57 @@ export default function App() {
   }, [activeWorkspacePath, showToast, workspaces]);
 
   const newDocument = useCallback(async () => {
-    if (busy || !(await confirmDiscard())) return;
-    setDocument({
+    if (busy) return;
+    const created: DocumentState = {
+      id: newDocumentId(),
       path: null,
       name: "未命名.md",
+      savedName: "未命名.md",
       content: "",
       savedContent: "",
       size: null,
       modified: null,
-    });
+    };
+    setDocuments((current) => [...current, created]);
+    setActiveDocumentId(created.id);
     setViewMode("split");
-  }, [busy, confirmDiscard]);
+  }, [busy]);
+
+  const closeDocumentById = useCallback(async (id: string) => {
+    if (busy) return;
+    const list = documentsRef.current;
+    const index = list.findIndex((item) => item.id === id);
+    const target = list[index];
+    if (!target) return;
+    if (!(await confirmDiscard(target))) return;
+    const remaining = list.filter((item) => item.id !== id);
+    setDocuments(remaining);
+    if (activeDocumentId === id) {
+      const next = remaining[Math.min(index, remaining.length - 1)];
+      setActiveDocumentId(next?.id ?? null);
+      setCursorLine(1);
+    }
+  }, [activeDocumentId, busy, confirmDiscard]);
 
   const closeDocument = useCallback(async () => {
-    if (!document || busy) return;
-    if (!(await confirmDiscard())) return;
-    setDocument(null);
-    setViewMode("split");
-    setCursorLine(1);
-  }, [busy, confirmDiscard, document]);
+    if (document) await closeDocumentById(document.id);
+  }, [closeDocumentById, document]);
+
+  const selectDocument = useCallback((id: string) => {
+    setActiveDocumentId(id);
+    const target = documentsRef.current.find((item) => item.id === id);
+    const owner = target?.path ? workspaces.find((workspace) => isPathInside(target.path!, workspace.path)) : null;
+    if (owner) setActiveWorkspacePath(owner.path);
+  }, [workspaces]);
 
   const saveDocument = useCallback(async (saveAs = false) => {
     if (!document || busy) return;
     setBusy("save");
     try {
-      let targetPath = document.path;
+      const originalPath = document.path;
+      let targetPath = saveAs ? null : document.name !== document.savedName && originalPath
+        ? siblingPath(originalPath, document.name)
+        : originalPath;
       if (saveAs || !targetPath) {
         const selected = await save({
           title: saveAs ? "Markdown 另存为" : "保存 Markdown 文件",
@@ -386,37 +450,53 @@ export default function App() {
       }
 
       const contentToSave = document.content;
-      if (document.path && document.savedContent !== contentToSave) {
+      if (originalPath && (document.savedContent !== contentToSave || document.savedName !== document.name)) {
         await invoke("save_document_version", {
-          path: document.path, name: document.name, content: document.savedContent,
+          path: originalPath, name: document.savedName, content: document.savedContent,
           source: "手动保存前", maxVersions: settings.maxVersions,
         }).catch(() => undefined);
       }
+      const isRenameSave = Boolean(originalPath && !saveAs && document.name !== document.savedName);
       const metadata = await invoke<FileMetadata>("write_markdown_file", {
         path: targetPath,
         content: contentToSave,
+        createNew: isRenameSave,
       });
-      setDocument((current) => current ? {
+      let removalWarning = "";
+      const sameFolder = originalPath && normalizePath(siblingPath(originalPath, metadata.name)) === normalizePath(metadata.path);
+      if (originalPath && normalizePath(originalPath) !== normalizePath(metadata.path) && sameFolder) {
+        try {
+          await invoke("remove_replaced_markdown_file", { oldPath: originalPath, newPath: metadata.path });
+          await invoke("move_document_history", { oldPath: originalPath, newPath: metadata.path });
+        } catch (removeError) {
+          removalWarning = `；旧文件未移除：${errorMessage(removeError)}`;
+        }
+      }
+      updateDocument(document.id, (current) => ({
         ...current,
         path: metadata.path,
         name: metadata.name,
+        savedName: metadata.name,
         savedContent: contentToSave,
         size: metadata.size,
         modified: metadata.modified,
-      } : current);
-      showToast(`已保存 ${metadata.name}`, "success");
+      }));
+      if (removalWarning) showToast(`已保存 ${metadata.name}${removalWarning}`, "error");
+      else showToast(`已保存 ${metadata.name}`, "success");
 
       const owner = workspaces.find((workspace) => isPathInside(metadata.path, workspace.path));
-      if (owner) {
-        await refreshWorkspace(owner.path);
-        setActiveWorkspacePath(owner.path);
+      if (owner) await refreshWorkspace(owner.path);
+      if (originalPath && sameFolder) {
+        const oldOwner = workspaces.find((workspace) => isPathInside(originalPath, workspace.path));
+        if (oldOwner && oldOwner.path !== owner?.path) await refreshWorkspace(oldOwner.path);
       }
+      if (owner) setActiveWorkspacePath(owner.path);
     } catch (error) {
       showToast(errorMessage(error), "error");
     } finally {
       setBusy(null);
     }
-  }, [busy, document, refreshWorkspace, settings.maxVersions, showToast, workspaces]);
+  }, [busy, document, refreshWorkspace, settings.maxVersions, showToast, updateDocument, workspaces]);
 
   const saveDocumentAsPdf = useCallback(async () => {
     if (!document || busy) return;
@@ -474,33 +554,35 @@ export default function App() {
     setTableEditorOpen(false);
   }, []);
 
-  const applyAiProposal = useCallback(async (proposal: AiEditProposal) => {
-    const current = documentRef.current;
-    if (!current || current.content !== proposal.baseContent || current.name !== proposal.baseName) {
+  const applyAiProposal = useCallback(async (documentId: string, proposal: AiEditProposal) => {
+    const target = documentsRef.current.find((item) => item.id === documentId);
+    if (!target || target.content !== proposal.baseContent || target.name !== proposal.baseName) {
       showToast("文档在 AI 生成建议后已发生变化，请重新生成修改建议", "error");
       return false;
     }
     try {
-      if (current.path) {
+      if (target.path) {
         await invoke("save_document_version", {
-          path: current.path, name: current.name, content: current.content,
+          path: target.path, name: target.name, content: target.content,
           source: "AI 修改前", maxVersions: settings.maxVersions,
         });
       }
-      setDocument((latest) => latest && latest.content === proposal.baseContent
+      updateDocument(documentId, (latest) => latest.content === proposal.baseContent && latest.name === proposal.baseName
         ? { ...latest, content: proposal.content, name: proposal.name }
         : latest);
+      setActiveDocumentId(documentId);
       setViewMode((mode) => mode === "split" || mode === "edit" ? mode : "split");
-      showToast("AI 修改已应用到编辑器，保存后写入磁盘", "success");
+      const renamed = proposal.baseName !== proposal.name;
+      showToast(renamed ? "AI 修改与文件名建议已应用，保存后将重命名文件" : "AI 修改已应用到编辑器，保存后写入磁盘", "success");
       return true;
     } catch (error) {
       showToast(`应用 AI 修改失败：${errorMessage(error)}`, "error");
       return false;
     }
-  }, [settings.maxVersions, showToast]);
+  }, [settings.maxVersions, showToast, updateDocument]);
 
   const restoreVersion = useCallback(async (version: DocumentVersion) => {
-    const current = documentRef.current;
+    const current = documentsRef.current.find((item) => item.id === activeDocumentId);
     if (!current) return;
     try {
       if (current.path) {
@@ -509,19 +591,21 @@ export default function App() {
           source: "恢复版本前", maxVersions: settings.maxVersions,
         });
       }
-      setDocument((latest) => latest ? { ...latest, content: version.content } : latest);
+      updateDocument(current.id, (latest) => ({ ...latest, content: version.content }));
       setViewMode("split");
       showToast("历史版本已恢复到编辑器，保存后写入磁盘", "success");
     } catch (error) {
       showToast(`恢复历史版本失败：${errorMessage(error)}`, "error");
       throw error;
     }
-  }, [settings.maxVersions, showToast]);
+  }, [activeDocumentId, settings.maxVersions, showToast, updateDocument]);
 
-  const insertAiAnswer = useCallback((content: string) => {
+  const insertAiAnswer = useCallback((documentId: string, content: string) => {
     const trimmed = content.trim();
     if (!trimmed) return;
-    if (viewMode === "edit" || viewMode === "split") {
+    const target = documentsRef.current.find((item) => item.id === documentId);
+    if (!target) return;
+    if (documentId === activeDocumentId && (viewMode === "edit" || viewMode === "split")) {
       const view = editorViewRef.current;
       if (view) {
         insertMarkdownBlock(view, trimmed);
@@ -529,13 +613,14 @@ export default function App() {
         return;
       }
     }
-    setDocument((current) => current ? {
+    updateDocument(documentId, (current) => ({
       ...current,
       content: `${current.content}${current.content.trim() ? "\n\n" : ""}${trimmed}\n`,
-    } : current);
+    }));
+    setActiveDocumentId(documentId);
     setViewMode("split");
     showToast("AI 回答已加入文档末尾", "success");
-  }, [showToast, viewMode]);
+  }, [activeDocumentId, showToast, updateDocument, viewMode]);
 
   const syncScroll = useCallback((
     source: "editor" | "preview",
@@ -692,7 +777,7 @@ export default function App() {
 
   return (
     <div
-      className={`app-shell ${settings.aiPanelOpen ? "with-ai" : ""}`}
+      className={`app-shell ${settings.aiPanelOpen && !settings.aiFloating ? "with-ai" : ""}`}
       style={{ "--user-font-scale": String(settings.fontScale / 100) } as CSSProperties}
     >
       <header className="app-header">
@@ -729,9 +814,11 @@ export default function App() {
               {busy === "pdf" ? <LoaderCircle className="spin" size={16} /> : <FileDown size={16} />}
               <span>{busy === "pdf" ? "生成 PDF…" : "保存 PDF"}</span>
             </button>
-            <button className={`toolbar-button ai-toggle ${settings.aiPanelOpen ? "active" : ""}`} onClick={() => updateSettings({ aiPanelOpen: !settings.aiPanelOpen })} title="打开或关闭 AI 协作面板 (Ctrl + /)" aria-pressed={settings.aiPanelOpen}>
-              <Sparkles size={16} /><span>AI 助手</span>{settings.providers.length > 0 && <i />}
-            </button>
+            {!document && (
+              <button className={`toolbar-button ai-toggle ${settings.aiPanelOpen ? "active" : ""}`} onClick={() => updateSettings({ aiPanelOpen: !settings.aiPanelOpen })} title="打开或关闭 AI 协作面板 (Ctrl + /)" aria-pressed={settings.aiPanelOpen}>
+                <Sparkles size={16} /><span>AI 助手</span>
+              </button>
+            )}
             <span className="toolbar-separator" />
             <button className="icon-button settings-button" onClick={() => setSettingsOpen(true)} disabled={!settingsHydrated} title="设置 (Ctrl + ,)" aria-label="设置">
               <Settings2 size={18} />
@@ -769,6 +856,25 @@ export default function App() {
         <main className="main-area">
           {document ? (
             <>
+              <nav className="document-tabs" aria-label="已打开文档">
+                <div className="document-tabs-scroll">
+                  {documents.map((item) => {
+                    const dirty = isDocumentDirty(item);
+                    const active = item.id === document.id;
+                    return (
+                      <div className={`document-tab ${active ? "active" : ""}`} key={item.id}>
+                        <button className="document-tab-select" onClick={() => selectDocument(item.id)} title={item.path ?? "尚未保存的新文档"}>
+                          <FileText size={13} />
+                          <span>{item.name}</span>
+                          {dirty && <i aria-label="未保存" />}
+                        </button>
+                        <button className="document-tab-close" onClick={() => void closeDocumentById(item.id)} title={dirty ? "关闭（有未保存修改）" : "关闭"} aria-label={`关闭 ${item.name}`}><X size={12} /></button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <button className="document-tab-add" onClick={() => void newDocument()} disabled={busy !== null} title="新建文档 (Ctrl+N)"><Plus size={15} /></button>
+              </nav>
               <div className="document-header">
                 <div className="document-identity">
                   <span className="document-icon"><FileText size={20} /></span>
@@ -801,6 +907,9 @@ export default function App() {
                     <button className={viewMode === "reading" ? "active" : ""} onClick={() => setViewMode("reading")} title="阅读模式 (Ctrl+4)">
                       <BookOpen size={15} /><span>阅读</span>
                     </button>
+                    <button className={`ai-toggle view-ai-toggle ${settings.aiPanelOpen ? "active" : ""}`} onClick={() => updateSettings({ aiPanelOpen: !settings.aiPanelOpen })} title="打开或关闭 AI 协作面板 (Ctrl + /)" aria-pressed={settings.aiPanelOpen}>
+                      <Sparkles size={15} /><span>AI 助手</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -815,8 +924,9 @@ export default function App() {
                     <MarkdownToolbar onCommand={handleFormat} />
                     <div className="editor-container">
                       <EditorPane
+                        key={document.id}
                         content={document.content}
-                        onChange={(content) => setDocument((current) => current ? { ...current, content } : current)}
+                        onChange={(content) => updateActiveDocument((current) => ({ ...current, content }))}
                         onScroll={handleEditorScroll}
                         onViewReady={handleEditorReady}
                         onCursorLine={setCursorLine}
@@ -844,7 +954,7 @@ export default function App() {
                 )}
                 {viewMode === "reading" && (
                   <ReadingView
-                    key={document.path ?? "untitled"}
+                    key={document.id}
                     content={document.content}
                   />
                 )}
@@ -882,8 +992,9 @@ export default function App() {
           document={document}
           workspaces={workspaces}
           settings={settings}
-          onClose={() => updateSettings({ aiPanelOpen: false })}
           onOpenSettings={() => setSettingsOpen(true)}
+          onToggleFloating={() => updateSettings({ aiFloating: !settings.aiFloating })}
+          onFloatingPosition={(position) => updateSettings({ aiFloatingPosition: position })}
           onApplyProposal={applyAiProposal}
           onInsertAnswer={insertAiAnswer}
         />

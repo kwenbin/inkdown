@@ -1,8 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AiChatMessage,
   AiCompletion,
   AiEditProposal,
+  AiStreamEvent,
   AiToolCall,
   AiToolEvent,
   MarkdownDocument,
@@ -19,8 +20,10 @@ const SYSTEM_PROMPT = `你是 Inkdown 桌面 Markdown 编辑器中的智能协�
 4. 多处修改从靠后的行开始，避免行号漂移；每次工具结果都会包含最新总行数。
 5. 工具修改的是待确认的工作副本，用户应用后才进入编辑器，保存后才写入磁盘。不要声称已经保存。
 6. 可通过 list_workspace_files 和 read_workspace_file 读取用户已经打开的工作区；禁止读取列表之外的文件。
-7. 回答简洁、中文优先，保留用户原有 Markdown 风格和缩进。
-8. 用户要求“增删改”时，应实际调用相应编辑工具，而不只是提供示例。`;
+7. 用户要求修改文件名/标题时调用 rename_document，只修改文件名，不改正文；文件名变化同样需要用户应用并保存才写入磁盘。
+8. 只有联网开关开启时才有 web_search / web_fetch。实时信息先用 web_search，摘要不足时再用 web_fetch 读取原文；引用时可标注来源链接。
+9. 回答简洁、中文优先，保留用户原有 Markdown 风格与缩进。
+10. 用户要求“增删改”时，应实际调用相应编辑工具，而不只是提供示例。`;
 
 const objectSchema = (properties: Record<string, unknown>, required: string[] = Object.keys(properties)) => ({
   type: "object", properties, required, additionalProperties: false,
@@ -31,7 +34,7 @@ const tool = (name: string, description: string, parameters: Record<string, unkn
   type: "function", function: { name, description, parameters },
 });
 
-export const AI_TOOLS = [
+const BASE_TOOLS = [
   tool("get_document_info", "获取当前文档总行数和标题结构；修改前先调用。", objectSchema({}, [])),
   tool("read_lines", "读取当前文档指定行，包含准确行号；单次最多 300 行。", objectSchema({
     start: integer("起始行，从 1 开始"), end: integer("结束行，包含本行"),
@@ -50,7 +53,23 @@ export const AI_TOOLS = [
   tool("read_workspace_file", "读取工作区中某个 Markdown 文件的局部行；路径必须来自 list_workspace_files。", objectSchema({
     path: text("文件的完整路径"), start: integer("起始行"), end: integer("结束行，最多读取 300 行"),
   })),
+  tool("rename_document", "修改当前文档的文件名（不是正文里的 # 标题）。只生成改名建议，用户应用并保存后实际重命名磁盘文件。", objectSchema({
+    name: text("新文件名，例如「项目说明.md」，不能包含文件夹或路径"),
+  })),
 ];
+
+const WEB_TOOLS = [
+  tool("web_search", "联网搜索实时信息、新闻、版本或事实。返回标题、链接与摘要。", objectSchema({
+    query: text("搜索关键词"), count: integer("返回条数，1–10，默认 8"),
+  }, ["query"])),
+  tool("web_fetch", "抓取一个 http/https 网页的正文；优先使用 web_search 返回的链接。", objectSchema({
+    url: text("要读取的网页地址"),
+  })),
+];
+
+export function buildAiTools(webEnabled: boolean) {
+  return webEnabled ? [...BASE_TOOLS, ...WEB_TOOLS] : BASE_TOOLS;
+}
 
 interface AgentDocument {
   name: string;
@@ -63,12 +82,37 @@ interface RunAgentOptions {
   document: AgentDocument;
   history: AiChatMessage[];
   workspaces: Workspace[];
+  thinking: boolean;
+  webEnabled: boolean;
   onStatus: (status: string) => void;
   onTool: (event: AiToolEvent) => void;
+  onRound?: () => void;
+  onDelta?: (delta: string) => void;
+  onReasoning?: (delta: string) => void;
+}
+
+async function streamCompletion(
+  messages: ApiMessage[],
+  tools: ReturnType<typeof buildAiTools>,
+  thinking: boolean,
+  onDelta?: (delta: string) => void,
+  onReasoning?: (delta: string) => void,
+): Promise<AiCompletion> {
+  let completion: AiCompletion | null = null;
+  const channel = new Channel<AiStreamEvent>();
+  channel.onmessage = (event) => {
+    if (event.kind === "delta" && event.delta) onDelta?.(event.delta);
+    else if (event.kind === "reasoning" && event.reasoning) onReasoning?.(event.reasoning);
+    else if (event.kind === "done" && event.completion) completion = event.completion;
+  };
+  await invoke("ai_completion_stream", { messages, tools, thinking, onEvent: channel });
+  if (!completion) throw new Error("AI 流式响应未正常结束。");
+  return completion;
 }
 
 export interface AgentResult {
   reply: string;
+  reasoning: string;
   proposal: AiEditProposal | null;
   tools: AiToolEvent[];
   promptTokens: number;
@@ -81,15 +125,42 @@ type ApiMessage = {
   tool_call_id?: string;
 };
 
+function normalizeDocumentName(raw: string): { name: string } | { error: string } {
+  let value = raw.trim().replace(/[\r\n\t]+/g, " ").replace(/[. ]+$/g, "");
+  if (!value) return { error: "文件名不能为空。" };
+  if (value.length > 100) return { error: "文件名不能超过 100 个字符。" };
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(value)) return { error: "文件名不能包含路径分隔符或 < > : \" | ? * 等字符。" };
+  if (!/\.(md|markdown)$/i.test(value)) {
+    if (/\.[a-z0-9]{1,10}$/i.test(value)) return { error: "文档只支持 .md 或 .markdown 扩展名。" };
+    value += ".md";
+  }
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(value)) return { error: "该文件名是 Windows 保留名称。" };
+  return { name: value };
+}
+
 class WorkingDocument {
   private lines: string[];
   readonly changes: string[] = [];
+  title: string;
+  titleDirty = false;
 
-  constructor(readonly original: string) {
+  constructor(readonly original: string, title: string) {
     this.lines = original.split("\n");
+    this.title = title;
   }
 
   get content() { return this.lines.join("\n"); }
+
+  rename(raw: string) {
+    const normalized = normalizeDocumentName(raw);
+    if ("error" in normalized) return normalized.error;
+    if (normalized.name === this.title) return `文件名已是「${this.title}」。`;
+    this.title = normalized.name;
+    this.titleDirty = true;
+    const result = `文件名将由「${this.title}」更新。`;
+    this.changes.push(result);
+    return `已将文件名建议改为「${this.title}」，保存后实际重命名。`;
+  }
 
   info() {
     const headings = this.lines.flatMap((line, index) => {
@@ -175,6 +246,9 @@ function toolDetail(call: AiToolCall) {
   if (call.name === "insert_lines") return `第 ${argInt(args, "after_line")} 行后`;
   if (call.name === "search_text") return `“${argText(args, "query")}”`;
   if (call.name === "read_workspace_file") return argText(args, "path").split(/[\\/]/).pop() ?? "文件";
+  if (call.name === "rename_document") return argText(args, "name");
+  if (call.name === "web_search") return `“${argText(args, "query").slice(0, 28)}”`;
+  if (call.name === "web_fetch") return argText(args, "url").slice(0, 46);
   return "";
 }
 
@@ -183,6 +257,7 @@ function toolStatus(call: AiToolCall) {
     get_document_info: "正在查看文档结构…", read_lines: "正在读取文档…", search_text: "正在搜索文档…",
     replace_lines: "正在生成替换建议…", insert_lines: "正在生成插入建议…", delete_lines: "正在生成删除建议…",
     list_workspace_files: "正在查看工作区…", read_workspace_file: "正在读取工作区文件…",
+    rename_document: "正在生成文件名修改建议…", web_search: "正在联网搜索…", web_fetch: "正在读取网页…",
   };
   return names[call.name] ?? `正在调用 ${call.name}…`;
 }
@@ -196,6 +271,13 @@ async function executeTool(call: AiToolCall, draft: WorkingDocument, workspaces:
     case "replace_lines": return draft.replace(argInt(args, "start"), argInt(args, "end"), argText(args, "content"));
     case "insert_lines": return draft.insert(argInt(args, "after_line"), argText(args, "content"));
     case "delete_lines": return draft.delete(argInt(args, "start"), argInt(args, "end"));
+    case "rename_document": return draft.rename(argText(args, "name"));
+    case "web_search": {
+      const query = argText(args, "query").trim();
+      if (!query) return "搜索关键词为空。";
+      return await invoke<string>("web_search", { query, count: Math.min(10, Math.max(1, argInt(args, "count") || 8)) });
+    }
+    case "web_fetch": return await invoke<string>("web_fetch", { url: argText(args, "url").trim() });
     case "list_workspace_files": {
       const entries = workspaces.flatMap((workspace) => workspace.files.map((file) => ({
         path: file.path, workspace: workspace.name, relative: [file.parent, file.name].filter(Boolean).join("/"),
@@ -209,7 +291,7 @@ async function executeTool(call: AiToolCall, draft: WorkingDocument, workspaces:
       const allowed = workspaces.some((workspace) => workspace.files.some((file) => file.path === path));
       if (!allowed) return "该路径不在用户已打开的工作区文件列表中，已拒绝读取。";
       const loaded = await invoke<MarkdownDocument>("read_markdown_file", { path });
-      const reader = new WorkingDocument(loaded.content);
+      const reader = new WorkingDocument(loaded.content, loaded.name);
       return `文件：${loaded.name}\n${reader.read(argInt(args, "start"), argInt(args, "end"))}`;
     }
     default: return `未知工具：${call.name}`;
@@ -238,20 +320,27 @@ export function proposalPreview(proposal: AiEditProposal) {
 }
 
 export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentResult> {
-  const { input, document, history, workspaces, onStatus, onTool } = options;
-  const draft = new WorkingDocument(document.content);
+  const { input, document, history, workspaces, thinking, webEnabled, onStatus, onTool, onRound, onDelta, onReasoning } = options;
+  const draft = new WorkingDocument(document.content, document.name);
   const messages: ApiMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.filter((message) => message.content.trim()).slice(-10).map((message) => ({ role: message.role, content: message.content })),
     { role: "user", content: `${input}\n\n〔当前文档：${document.name}；路径：${document.path ?? "尚未保存"}；请通过工具读取内容。〕` },
   ];
   const events: AiToolEvent[] = [];
+  const tools = buildAiTools(webEnabled);
   let promptTokens = 0;
   let reply = "";
+  let reasoning = "";
+  const collectReasoning = (delta: string) => {
+    reasoning += delta;
+    onReasoning?.(delta);
+  };
 
   for (let round = 0; round < 8; round++) {
-    onStatus(round ? "正在整理修改与回答…" : "正在思考…");
-    const completion = await invoke<AiCompletion>("ai_completion", { messages, tools: AI_TOOLS });
+    onRound?.();
+    onStatus(round ? "正在整理修改与回答…" : thinking ? "正在思考…" : "正在生成回答…");
+    const completion = await streamCompletion(messages, tools, thinking, onDelta, collectReasoning);
     promptTokens += completion.promptTokens;
     if (!completion.toolCalls.length) {
       reply = completion.content.trim();
@@ -285,14 +374,18 @@ export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentR
     }
   }
 
-  if (!reply) reply = draft.changes.length ? "修改建议已生成，请检查差异后决定是否应用。" : "已完成文档分析。";
-  const proposal = draft.content === document.content ? null : {
+  const contentChanged = draft.content !== document.content;
+  const titleChanged = draft.title !== document.name;
+  if (!reply) reply = contentChanged || titleChanged ? "修改建议已生成，请检查工具调用中的差异后决定是否应用。" : "已完成文档分析。";
+  const summaries = [...draft.changes];
+  if (contentChanged) summaries.push(changedRegion(document.content, draft.content).summary);
+  const proposal = !contentChanged && !titleChanged ? null : {
     baseContent: document.content,
     content: draft.content,
     baseName: document.name,
-    name: document.name,
-    summary: [...draft.changes, changedRegion(document.content, draft.content).summary].join("；"),
+    name: draft.title,
+    summary: summaries.join("；"),
     changes: draft.changes,
   };
-  return { reply, proposal, tools: events, promptTokens };
+  return { reply, reasoning, proposal, tools: events, promptTokens };
 }

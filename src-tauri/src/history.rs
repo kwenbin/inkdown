@@ -79,6 +79,20 @@ pub fn save_document_version(
 }
 
 #[tauri::command]
+pub fn move_document_history(app: tauri::AppHandle, old_path: String, new_path: String) -> Result<(), String> {
+    if old_path == new_path { return Ok(()); }
+    let old_file = history_file(&app, &old_path)?;
+    let mut versions = read_versions(&app, &new_path)?;
+    let mut previous = read_versions(&app, &old_path)?;
+    previous.iter_mut().for_each(|version| version.document_path = new_path.clone());
+    previous.append(&mut versions);
+    previous.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    write_versions(&app, &new_path, &previous)?;
+    if old_file.is_file() { let _ = fs::remove_file(old_file); }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn delete_document_version(app: tauri::AppHandle, path: String, id: String) -> Result<(), String> {
     let versions = read_versions(&app, &path)?;
     let remaining = versions.into_iter().filter(|version| version.id != id).collect::<Vec<_>>();

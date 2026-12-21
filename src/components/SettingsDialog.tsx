@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, Check, ChevronDown, LoaderCircle, Plus, Settings2, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import type { AiProvider, AppSettings } from "../types";
+import { MarkdownPreview } from "./MarkdownPreview";
 
 interface SettingsDialogProps {
   settings: AppSettings;
@@ -99,12 +100,19 @@ export function SettingsDialog({ settings, onSave, onClose }: SettingsDialogProp
               ))}
             </div>
             <button className="add-provider" onClick={addProvider}><Plus size={15} />添加 AI 服务</button>
+            <label className="settings-web-key"><span><strong>联网搜索专用 API Key（可选）</strong><small>留空时复用当前 AI 服务的 Key，调用 DeepSeek 搜索与网页读取接口。</small></span><input type="password" value={draft.webSearchKey} onChange={(event) => setDraft((current) => ({ ...current, webSearchKey: event.target.value }))} placeholder="留空复用当前服务 Key" autoComplete="off" /></label>
             <label className="settings-toggle"><span><strong>应用 AI 修改前需要确认</strong><small>建议开启。所有修改先以差异卡片展示，不会直接覆盖文档。</small></span><input type="checkbox" checked={draft.confirmAiEdits} onChange={(event) => setDraft((current) => ({ ...current, confirmAiEdits: event.target.checked }))} /></label>
           </section>
 
-          <section className="settings-section settings-grid-section">
-            <div><h3>编辑与预览</h3><p>字号会同时作用于源码编辑区和实时预览。</p></div>
-            <label className="font-setting"><span>界面字号 <b>{draft.fontScale}%</b></span><input type="range" min="85" max="130" step="5" value={draft.fontScale} onChange={(event) => setDraft((current) => ({ ...current, fontScale: Number(event.target.value) }))} /></label>
+          <section className="settings-section">
+            <div className="settings-grid-row">
+              <div><h3>编辑与预览</h3><p>字号会同时作用于源码编辑区和实时预览。</p></div>
+              <label className="font-setting"><span>界面字号 <b>{draft.fontScale}%</b></span><input type="range" min="85" max="130" step="5" value={draft.fontScale} onChange={(event) => setDraft((current) => ({ ...current, fontScale: Number(event.target.value) }))} /></label>
+            </div>
+            <div className="settings-preview-sample" style={{ "--user-font-scale": String(draft.fontScale / 100) } as CSSProperties}>
+              <span className="settings-preview-label">实时预览 · {draft.fontScale}%</span>
+              <MarkdownPreview content={"### 预览示例\n支持 **加粗**、*中文斜体* 与 `行内代码`。\n\n- [x] 拖动滑块，文字大小实时变化\n> 引用与列表会一起缩放。"} variant="preview" />
+            </div>
           </section>
           <section className="settings-section settings-grid-section">
             <div><h3>历史版本</h3><p>手动保存和 AI 修改前自动保留快照，只存储当前设备。</p></div>

@@ -20,6 +20,13 @@ fn default_max_versions() -> usize { 10 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FloatingPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub providers: Vec<AiProvider>,
@@ -33,6 +40,12 @@ pub struct AppSettings {
     pub max_versions: usize,
     #[serde(default)]
     pub ai_panel_open: bool,
+    #[serde(default)]
+    pub ai_floating: bool,
+    #[serde(default)]
+    pub ai_floating_position: Option<FloatingPosition>,
+    #[serde(default)]
+    pub web_search_key: String,
 }
 
 impl Default for AppSettings {
@@ -44,6 +57,9 @@ impl Default for AppSettings {
             font_scale: 100,
             max_versions: 10,
             ai_panel_open: false,
+            ai_floating: false,
+            ai_floating_position: None,
+            web_search_key: String::new(),
         }
     }
 }

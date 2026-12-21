@@ -46,8 +46,10 @@ export interface WorkspaceState {
 }
 
 export interface DocumentState {
+  id: string;
   path: string | null;
   name: string;
+  savedName: string;
   content: string;
   savedContent: string;
   size: number | null;
@@ -77,6 +79,9 @@ export interface AppSettings {
   fontScale: number;
   maxVersions: number;
   aiPanelOpen: boolean;
+  aiFloating: boolean;
+  aiFloatingPosition: { x: number; y: number } | null;
+  webSearchKey: string;
 }
 
 export interface DocumentVersion {
@@ -100,6 +105,13 @@ export interface AiCompletion {
   promptTokens: number;
 }
 
+export interface AiStreamEvent {
+  kind: "delta" | "reasoning" | "done";
+  delta?: string;
+  reasoning?: string;
+  completion?: AiCompletion;
+}
+
 export interface AiToolEvent {
   id: string;
   name: string;
@@ -121,6 +133,7 @@ export interface AiChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  reasoning?: string;
   tools?: AiToolEvent[];
   proposal?: AiEditProposal | null;
   proposalStatus?: "pending" | "applied" | "discarded";

@@ -1,3 +1,7 @@
+mod ai;
+mod history;
+mod settings;
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -462,7 +466,14 @@ pub fn run() {
             export_webview_pdf,
             list_markdown_files,
             load_workspace_state,
-            save_workspace_state
+            save_workspace_state,
+            settings::load_app_settings,
+            settings::save_app_settings,
+            ai::fetch_ai_models,
+            ai::ai_completion,
+            history::list_document_versions,
+            history::save_document_version,
+            history::delete_document_version
         ])
         .run(tauri::generate_context!())
         .expect("error while running Inkdown");

@@ -15,6 +15,8 @@ const shortcuts = [
   ["分屏视图", "Ctrl + 2"],
   ["预览视图", "Ctrl + 3"],
   ["阅读模式", "Ctrl + 4"],
+  ["显示 / 隐藏 AI 助手", "Ctrl + /"],
+  ["打开设置", "Ctrl + ,"],
 ];
 
 export function ShortcutsDialog({ onClose }: ShortcutsDialogProps) {

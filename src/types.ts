@@ -61,3 +61,68 @@ export interface ToastState {
   type: "success" | "error" | "info";
   message: string;
 }
+
+export interface AiProvider {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface AppSettings {
+  providers: AiProvider[];
+  activeProviderId: string | null;
+  confirmAiEdits: boolean;
+  fontScale: number;
+  maxVersions: number;
+  aiPanelOpen: boolean;
+}
+
+export interface DocumentVersion {
+  id: string;
+  documentPath: string;
+  name: string;
+  content: string;
+  createdAt: number;
+  source: string;
+}
+
+export interface AiToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export interface AiCompletion {
+  content: string;
+  toolCalls: AiToolCall[];
+  promptTokens: number;
+}
+
+export interface AiToolEvent {
+  id: string;
+  name: string;
+  detail: string;
+  status: "running" | "done" | "failed";
+  result?: string;
+}
+
+export interface AiEditProposal {
+  baseContent: string;
+  content: string;
+  baseName: string;
+  name: string;
+  summary: string;
+  changes: string[];
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  tools?: AiToolEvent[];
+  proposal?: AiEditProposal | null;
+  proposalStatus?: "pending" | "applied" | "discarded";
+  promptTokens?: number;
+}

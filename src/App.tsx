@@ -18,6 +18,7 @@ import {
   FileX,
   FolderOpen,
   HardDrive,
+  History,
   Info,
   Keyboard,
   LoaderCircle,
@@ -26,20 +27,28 @@ import {
   PenLine,
   Save,
   SaveAll,
+  Settings2,
+  Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
+import { AiPanel } from "./components/AiPanel";
 import { EditorPane, type EditorScrollMetrics } from "./components/EditorPane";
+import { HistoryDialog } from "./components/HistoryDialog";
 import { MarkdownPreview } from "./components/MarkdownPreview";
 import { MarkdownToolbar } from "./components/MarkdownToolbar";
 import { ReadingView } from "./components/ReadingView";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { TableEditorDialog } from "./components/TableEditorDialog";
 import { Welcome } from "./components/Welcome";
 import { applyMarkdownCommand, insertMarkdownBlock, type MarkdownCommand } from "./formatting";
 import type {
+  AiEditProposal,
+  AppSettings,
   DocumentState,
+  DocumentVersion,
   FileMetadata,
   FolderContents,
   MarkdownDocument,
@@ -50,6 +59,9 @@ import type {
 } from "./types";
 
 const MARKDOWN_FILTERS = [{ name: "Markdown", extensions: ["md", "markdown"] }];
+const DEFAULT_SETTINGS: AppSettings = {
+  providers: [], activeProviderId: null, confirmAiEdits: true, fontScale: 100, maxVersions: 10, aiPanelOpen: false,
+};
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -81,6 +93,10 @@ export default function App() {
   const [busy, setBusy] = useState<"open" | "save" | "folder" | "pdf" | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
   const [tableEditorOpen, setTableEditorOpen] = useState(false);
   const [cursorLine, setCursorLine] = useState(1);
   const [editorReadyTick, setEditorReadyTick] = useState(0);
@@ -103,6 +119,28 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    void invoke<AppSettings>("load_app_settings")
+      .then((loaded) => { if (!cancelled) setSettings({ ...DEFAULT_SETTINGS, ...loaded }); })
+      .catch((error) => { if (!cancelled) showToast(`读取设置失败：${errorMessage(error)}`, "error"); })
+      .finally(() => { if (!cancelled) setSettingsHydrated(true); });
+    return () => { cancelled = true; };
+  }, [showToast]);
+
+  const persistSettings = useCallback(async (next: AppSettings) => {
+    await invoke("save_app_settings", { settings: next });
+    setSettings(next);
+  }, []);
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((current) => {
+      const next = { ...current, ...patch };
+      void invoke("save_app_settings", { settings: next }).catch((error) => showToast(`保存设置失败：${errorMessage(error)}`, "error"));
+      return next;
+    });
+  }, [showToast]);
+
+  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(null), toast.type === "error" ? 6000 : 3200);
     return () => window.clearTimeout(timer);
@@ -113,6 +151,10 @@ export default function App() {
     const title = document ? `${isDirty ? "● " : ""}${document.name} — Inkdown` : "Inkdown — Markdown 编辑器";
     void appWindow.setTitle(title).catch(() => undefined);
   }, [document, isDirty]);
+
+  useEffect(() => {
+    if (!document?.path) setHistoryOpen(false);
+  }, [document?.path]);
 
   const confirmDiscard = useCallback(async () => {
     if (!document || !isDirty) return true;
@@ -344,6 +386,12 @@ export default function App() {
       }
 
       const contentToSave = document.content;
+      if (document.path && document.savedContent !== contentToSave) {
+        await invoke("save_document_version", {
+          path: document.path, name: document.name, content: document.savedContent,
+          source: "手动保存前", maxVersions: settings.maxVersions,
+        }).catch(() => undefined);
+      }
       const metadata = await invoke<FileMetadata>("write_markdown_file", {
         path: targetPath,
         content: contentToSave,
@@ -368,7 +416,7 @@ export default function App() {
     } finally {
       setBusy(null);
     }
-  }, [busy, document, refreshWorkspace, showToast, workspaces]);
+  }, [busy, document, refreshWorkspace, settings.maxVersions, showToast, workspaces]);
 
   const saveDocumentAsPdf = useCallback(async () => {
     if (!document || busy) return;
@@ -425,6 +473,69 @@ export default function App() {
     if (view) insertMarkdownBlock(view, markdown);
     setTableEditorOpen(false);
   }, []);
+
+  const applyAiProposal = useCallback(async (proposal: AiEditProposal) => {
+    const current = documentRef.current;
+    if (!current || current.content !== proposal.baseContent || current.name !== proposal.baseName) {
+      showToast("文档在 AI 生成建议后已发生变化，请重新生成修改建议", "error");
+      return false;
+    }
+    try {
+      if (current.path) {
+        await invoke("save_document_version", {
+          path: current.path, name: current.name, content: current.content,
+          source: "AI 修改前", maxVersions: settings.maxVersions,
+        });
+      }
+      setDocument((latest) => latest && latest.content === proposal.baseContent
+        ? { ...latest, content: proposal.content, name: proposal.name }
+        : latest);
+      setViewMode((mode) => mode === "split" || mode === "edit" ? mode : "split");
+      showToast("AI 修改已应用到编辑器，保存后写入磁盘", "success");
+      return true;
+    } catch (error) {
+      showToast(`应用 AI 修改失败：${errorMessage(error)}`, "error");
+      return false;
+    }
+  }, [settings.maxVersions, showToast]);
+
+  const restoreVersion = useCallback(async (version: DocumentVersion) => {
+    const current = documentRef.current;
+    if (!current) return;
+    try {
+      if (current.path) {
+        await invoke("save_document_version", {
+          path: current.path, name: current.name, content: current.content,
+          source: "恢复版本前", maxVersions: settings.maxVersions,
+        });
+      }
+      setDocument((latest) => latest ? { ...latest, content: version.content } : latest);
+      setViewMode("split");
+      showToast("历史版本已恢复到编辑器，保存后写入磁盘", "success");
+    } catch (error) {
+      showToast(`恢复历史版本失败：${errorMessage(error)}`, "error");
+      throw error;
+    }
+  }, [settings.maxVersions, showToast]);
+
+  const insertAiAnswer = useCallback((content: string) => {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    if (viewMode === "edit" || viewMode === "split") {
+      const view = editorViewRef.current;
+      if (view) {
+        insertMarkdownBlock(view, trimmed);
+        showToast("AI 回答已加入当前光标位置", "success");
+        return;
+      }
+    }
+    setDocument((current) => current ? {
+      ...current,
+      content: `${current.content}${current.content.trim() ? "\n\n" : ""}${trimmed}\n`,
+    } : current);
+    setViewMode("split");
+    showToast("AI 回答已加入文档末尾", "success");
+  }, [showToast, viewMode]);
 
   const syncScroll = useCallback((
     source: "editor" | "preview",
@@ -540,7 +651,9 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setShortcutsOpen(false);
+      if (event.key === "Escape") {
+        setShortcutsOpen(false); setSettingsOpen(false); setHistoryOpen(false);
+      }
       if (tableEditorOpen) return;
       if (!event.ctrlKey || event.altKey) return;
       const key = event.key.toLocaleLowerCase();
@@ -559,11 +672,17 @@ export default function App() {
       } else if (key === "1" || key === "2" || key === "3" || key === "4") {
         event.preventDefault();
         setViewMode(key === "1" ? "edit" : key === "2" ? "split" : key === "3" ? "preview" : "reading");
+      } else if (key === ",") {
+        event.preventDefault();
+        setSettingsOpen(true);
+      } else if (key === "/") {
+        event.preventDefault();
+        updateSettings({ aiPanelOpen: !settings.aiPanelOpen });
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeDocument, newDocument, openFile, saveDocument, tableEditorOpen]);
+  }, [closeDocument, newDocument, openFile, saveDocument, settings.aiPanelOpen, tableEditorOpen, updateSettings]);
 
   const statistics = useMemo(() => ({
     lines: document?.content ? document.content.split(/\r\n|\r|\n/).length : 0,
@@ -572,7 +691,10 @@ export default function App() {
   }), [document?.content]);
 
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${settings.aiPanelOpen ? "with-ai" : ""}`}
+      style={{ "--user-font-scale": String(settings.fontScale / 100) } as CSSProperties}
+    >
       <header className="app-header">
         <div className={`brand-block ${sidebarCollapsed ? "compact" : ""}`}>
           <span className="brand-symbol"><PenLine size={19} strokeWidth={2.2} /></span>
@@ -607,7 +729,13 @@ export default function App() {
               {busy === "pdf" ? <LoaderCircle className="spin" size={16} /> : <FileDown size={16} />}
               <span>{busy === "pdf" ? "生成 PDF…" : "保存 PDF"}</span>
             </button>
+            <button className={`toolbar-button ai-toggle ${settings.aiPanelOpen ? "active" : ""}`} onClick={() => updateSettings({ aiPanelOpen: !settings.aiPanelOpen })} title="打开或关闭 AI 协作面板 (Ctrl + /)" aria-pressed={settings.aiPanelOpen}>
+              <Sparkles size={16} /><span>AI 助手</span>{settings.providers.length > 0 && <i />}
+            </button>
             <span className="toolbar-separator" />
+            <button className="icon-button settings-button" onClick={() => setSettingsOpen(true)} disabled={!settingsHydrated} title="设置 (Ctrl + ,)" aria-label="设置">
+              <Settings2 size={18} />
+            </button>
             <button className="icon-button help-button" onClick={() => setShortcutsOpen(true)} title="键盘快捷键" aria-label="键盘快捷键">
               <Keyboard size={18} />
             </button>
@@ -656,19 +784,24 @@ export default function App() {
                     </div>
                   </div>
                 </div>
-                <div className="view-switcher" aria-label="视图模式">
-                  <button className={viewMode === "edit" ? "active" : ""} onClick={() => setViewMode("edit")} title="编辑视图 (Ctrl+1)">
-                    <Code2 size={15} /><span>编辑</span>
+                <div className="document-header-actions">
+                  <button className="history-button" onClick={() => setHistoryOpen(true)} disabled={!document.path} title={document.path ? "查看历史版本、恢复或删除快照" : "保存到本地文件后可查看历史版本"}>
+                    <History size={15} /><span>历史版本</span>
                   </button>
-                  <button className={viewMode === "split" ? "active" : ""} onClick={() => setViewMode("split")} title="分屏视图 (Ctrl+2)">
-                    <Columns2 size={15} /><span>分屏</span>
-                  </button>
-                  <button className={viewMode === "preview" ? "active" : ""} onClick={() => setViewMode("preview")} title="预览视图 (Ctrl+3)">
-                    <Eye size={15} /><span>预览</span>
-                  </button>
-                  <button className={viewMode === "reading" ? "active" : ""} onClick={() => setViewMode("reading")} title="阅读模式 (Ctrl+4)">
-                    <BookOpen size={15} /><span>阅读</span>
-                  </button>
+                  <div className="view-switcher" aria-label="视图模式">
+                    <button className={viewMode === "edit" ? "active" : ""} onClick={() => setViewMode("edit")} title="编辑视图 (Ctrl+1)">
+                      <Code2 size={15} /><span>编辑</span>
+                    </button>
+                    <button className={viewMode === "split" ? "active" : ""} onClick={() => setViewMode("split")} title="分屏视图 (Ctrl+2)">
+                      <Columns2 size={15} /><span>分屏</span>
+                    </button>
+                    <button className={viewMode === "preview" ? "active" : ""} onClick={() => setViewMode("preview")} title="预览视图 (Ctrl+3)">
+                      <Eye size={15} /><span>预览</span>
+                    </button>
+                    <button className={viewMode === "reading" ? "active" : ""} onClick={() => setViewMode("reading")} title="阅读模式 (Ctrl+4)">
+                      <BookOpen size={15} /><span>阅读</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -744,8 +877,20 @@ export default function App() {
             </div>
           </footer>
         </main>
+        <AiPanel
+          visible={settings.aiPanelOpen}
+          document={document}
+          workspaces={workspaces}
+          settings={settings}
+          onClose={() => updateSettings({ aiPanelOpen: false })}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onApplyProposal={applyAiProposal}
+          onInsertAnswer={insertAiAnswer}
+        />
       </div>
 
+      {settingsOpen && <SettingsDialog settings={settings} onSave={persistSettings} onClose={() => setSettingsOpen(false)} />}
+      {historyOpen && document?.path && <HistoryDialog path={document.path} onRestore={restoreVersion} onClose={() => setHistoryOpen(false)} />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
       {tableEditorOpen && (
         <TableEditorDialog onConfirm={confirmTableEditor} onClose={closeTableEditor} />

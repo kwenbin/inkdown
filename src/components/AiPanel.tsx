@@ -1,12 +1,13 @@
 import {
-  Bot, Brain, Check, ChevronDown, ChevronRight, FileText, Globe2, GripVertical,
-  LoaderCircle, PanelRightOpen, PictureInPicture2, Plus, Search, Send, Sparkles,
-  Trash2, WandSparkles, Wrench,
+  AlertTriangle, Bot, Brain, Check, ChevronDown, ChevronRight, FileText, Globe2,
+  GripVertical, LoaderCircle, PanelRightOpen, PictureInPicture2, Plus, Send,
+  Sparkles, Trash2, WandSparkles, Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { proposalPreview, runDocumentAgent } from "../ai/agent";
 import type {
-  AiChatMessage, AiEditProposal, AiToolEvent, AppSettings, DocumentState, Workspace,
+  AiChatMessage, AiEditProposal, AiTimelineItem, AiToolEvent, AppSettings, DocumentState, Workspace,
 } from "../types";
 import { MarkdownPreview } from "./MarkdownPreview";
 
@@ -18,46 +19,70 @@ interface AiPanelProps {
   onOpenSettings: () => void;
   onToggleFloating: () => void;
   onFloatingPosition: (position: { x: number; y: number }) => void;
+  onFloatingResize: (size: { width: number; height: number }) => void;
   onApplyProposal: (documentId: string, proposal: AiEditProposal) => Promise<boolean>;
   onInsertAnswer: (documentId: string, content: string) => void;
 }
 
 const newId = () => crypto.randomUUID();
-const toolNames: Record<string, string> = {
+const toolLabels: Record<string, string> = {
   get_document_info: "文档结构", read_lines: "读取行", search_text: "全文搜索",
   replace_lines: "替换行", insert_lines: "插入行", delete_lines: "删除行",
   list_workspace_files: "工作区文件", read_workspace_file: "读取文件",
   rename_document: "修改文件名", web_search: "联网搜索", web_fetch: "读取网页",
 };
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function mergeTimelineItem(current: AiTimelineItem[], item: AiTimelineItem) {
+  const index = current.findIndex((existing) => existing.id === item.id);
+  if (index < 0) return [...current, item];
+  return current.map((existing) => existing.id === item.id ? item : existing);
+}
 
 export function AiPanel({
   visible, document, workspaces, settings, onOpenSettings, onToggleFloating,
-  onFloatingPosition, onApplyProposal, onInsertAnswer,
+  onFloatingPosition, onFloatingResize, onApplyProposal, onInsertAnswer,
 }: AiPanelProps) {
   const [sessions, setSessions] = useState<Record<string, AiChatMessage[]>>({});
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [input, setInput] = useState("");
   const [thinking, setThinking] = useState(false);
   const [webEnabled, setWebEnabled] = useState(true);
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState("");
-  const [liveTools, setLiveTools] = useState<AiToolEvent[]>([]);
+  const [liveTimeline, setLiveTimeline] = useState<AiTimelineItem[]>([]);
+  const [liveRoundReasoning, setLiveRoundReasoning] = useState("");
   const [liveText, setLiveText] = useState("");
-  const [liveReasoning, setLiveReasoning] = useState("");
   const [error, setError] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
+  const [following, setFollowing] = useState(true);
   const [floatPos, setFloatPos] = useState<{ x: number; y: number } | null>(settings.aiFloatingPosition);
+  const [floatSize, setFloatSize] = useState<{ width: number; height: number } | null>(settings.aiFloatingSize);
   const [dragging, setDragging] = useState(false);
+  const [resizing, setResizing] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const floatPosRef = useRef(floatPos);
+  const messagesBoxRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const sessionsRef = useRef<Record<string, AiChatMessage[]>>({});
+  const loadedDocsRef = useRef<Set<string>>(new Set());
+  const stickToBottomRef = useRef(true);
+  const floatPosRef = useRef(floatPos);
+  const floatSizeRef = useRef(floatSize);
   const key = document?.id ?? "none";
   const messages = sessions[key] ?? [];
   const provider = settings.providers.find((item) => item.id === settings.activeProviderId) ?? settings.providers[0];
   const floating = settings.aiFloating;
-  const displayPos = floatPos ?? {
-    x: Math.max(10, window.innerWidth - 408),
-    y: 74,
+  const defaultWidth = 404;
+  const defaultHeight = Math.min(650, window.innerHeight - 86);
+  const displayPos = floatPos ?? { x: Math.max(10, window.innerWidth - defaultWidth - 12), y: 74 };
+  const displaySize = {
+    width: Math.max(320, Math.min(floatSize?.width ?? defaultWidth, window.innerWidth - 12)),
+    height: Math.max(360, Math.min(floatSize?.height ?? defaultHeight, window.innerHeight - 64)),
   };
+  const hasDeepSeekKey = Boolean(settings.webSearchKey.trim()) || settings.providers.some((item) =>
+    item.baseUrl.toLowerCase().includes("deepseek") && Boolean(item.apiKey.trim()),
+  );
+  const webKeyMissing = webEnabled && !hasDeepSeekKey;
 
   useEffect(() => {
     if (settings.aiFloatingPosition) {
@@ -66,53 +91,126 @@ export function AiPanel({
     }
   }, [settings.aiFloatingPosition?.x, settings.aiFloatingPosition?.y]);
 
-  const setMessages = (update: AiChatMessage[] | ((current: AiChatMessage[]) => AiChatMessage[])) => {
-    setSessions((current) => ({ ...current, [key]: typeof update === "function" ? update(current[key] ?? []) : update }));
-  };
-  useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [messages.length, liveTools.length, liveText, running, key, visible]);
-  useEffect(() => { setError(""); setLiveTools([]); setStatus(""); setLiveText(""); setLiveReasoning(""); }, [key]);
+  useEffect(() => {
+    if (settings.aiFloatingSize) {
+      setFloatSize(settings.aiFloatingSize);
+      floatSizeRef.current = settings.aiFloatingSize;
+    }
+  }, [settings.aiFloatingSize?.width, settings.aiFloatingSize?.height]);
 
+  const scrollToBottom = (smooth = false) => {
+    stickToBottomRef.current = true;
+    setFollowing(true);
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    box.scrollTo({ top: box.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+  const handleMessagesScroll = () => {
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+    const stick = distance < 48;
+    stickToBottomRef.current = stick;
+    setFollowing(stick);
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    if (!stickToBottomRef.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      const box = messagesBoxRef.current;
+      if (box && stickToBottomRef.current) box.scrollTop = box.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [messages, liveTimeline, liveRoundReasoning, liveText, running, key, visible, historyLoading]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(""); setLiveTimeline([]); setLiveRoundReasoning(""); setStatus(""); setLiveText("");
+    stickToBottomRef.current = true; setFollowing(true);
+    if (!document) { setHistoryLoading(false); return; }
+    const doc = document;
+    if (loadedDocsRef.current.has(doc.id)) { setHistoryLoading(false); return; }
+    if (!doc.path) { loadedDocsRef.current.add(doc.id); setHistoryLoading(false); return; }
+    setHistoryLoading(true);
+    void invoke<AiChatMessage[]>("load_ai_chat", { path: doc.path })
+      .then((loaded) => {
+        if (cancelled) return;
+        loadedDocsRef.current.add(doc.id);
+        if (Array.isArray(loaded) && loaded.length > 0) {
+          sessionsRef.current = { ...sessionsRef.current, [doc.id]: loaded };
+          setSessions(sessionsRef.current);
+          window.requestAnimationFrame(() => scrollToBottom());
+        }
+      })
+      .catch((cause) => { if (!cancelled) setError(`读取历史对话失败：${errorText(cause)}`); })
+      .finally(() => { if (!cancelled) setHistoryLoading(false); });
+    return () => { cancelled = true; };
+    // The session belongs to one open document instance; saving/renaming keeps the same id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [document?.id]);
+
+  const commitSession = (docId: string, path: string | null, update: (current: AiChatMessage[]) => AiChatMessage[], persist = true) => {
+    const next = update(sessionsRef.current[docId] ?? []);
+    sessionsRef.current = { ...sessionsRef.current, [docId]: next };
+    setSessions(sessionsRef.current);
+    if (persist && path) {
+      void invoke("save_ai_chat", { path, messages: next }).catch((cause) => setError(`保存对话失败：${errorText(cause)}`));
+    }
+    return next;
+  };
   const updateMessage = (id: string, patch: Partial<AiChatMessage>) => {
-    setMessages((current) => current.map((message) => message.id === id ? { ...message, ...patch } : message));
+    if (!document) return;
+    commitSession(document.id, document.path, (current) => current.map((message) => message.id === id ? { ...message, ...patch } : message));
   };
   const apply = async (documentId: string, messageId: string, proposal: AiEditProposal) => {
     if (await onApplyProposal(documentId, proposal)) updateMessage(messageId, { proposalStatus: "applied" });
   };
+  const clearChat = () => {
+    if (!document) return;
+    commitSession(document.id, document.path, () => []);
+    if (document.path) void invoke("delete_ai_chat", { path: document.path }).catch((cause) => setError(`清空对话失败：${errorText(cause)}`));
+  };
+
   const send = async (preset?: string) => {
     const value = (preset ?? input).trim();
-    if (!value || running || !document) return;
+    if (!value || running || !document || historyLoading) return;
     if (!provider) { setError("请先在设置中添加 AI 服务。"); return; }
-    const documentId = document.id;
-    const userMessage: AiChatMessage = { id: newId(), role: "user", content: value };
+    const targetDocument = { id: document.id, path: document.path, name: document.name };
+    const documentId = targetDocument.id;
     const history = messages;
-    setMessages((current) => [...current, userMessage]);
-    setInput(""); setRunning(true); setError(""); setLiveTools([]); setLiveText(""); setLiveReasoning(""); setStatus("正在连接 AI 服务…");
+    const userMessage: AiChatMessage = { id: newId(), role: "user", content: value };
+    commitSession(documentId, targetDocument.path, (current) => [...current, userMessage]);
+    setInput(""); setRunning(true); setError(""); setLiveTimeline([]); setLiveRoundReasoning(""); setLiveText("");
+    setStatus("正在连接 AI 服务…");
+    stickToBottomRef.current = true; setFollowing(true);
+    window.requestAnimationFrame(() => scrollToBottom());
     try {
       const result = await runDocumentAgent({
-        input: value, document: { name: document.name, path: document.path, content: document.content },
+        input: value, document: { name: targetDocument.name, path: targetDocument.path, content: document.content },
         history, workspaces, thinking, webEnabled,
         onStatus: setStatus,
-        onRound: () => setLiveText(""),
-        onTool: (event) => setLiveTools((current) => {
-          const index = current.findIndex((item) => item.id === event.id);
-          return index < 0 ? [...current, event] : current.map((item) => item.id === event.id ? event : item);
-        }),
+        onRound: () => { setLiveText(""); setLiveRoundReasoning(""); },
+        onTimeline: (item) => {
+          setLiveTimeline((current) => mergeTimelineItem(current, item));
+          if (item.type === "reasoning") setLiveRoundReasoning("");
+        },
         onDelta: (delta) => setLiveText((current) => current + delta),
-        onReasoning: (delta) => setLiveReasoning((current) => current + delta),
+        onReasoning: (delta) => setLiveRoundReasoning((current) => current + delta),
+        onTool: () => undefined,
       });
-      const assistantId = newId();
       let proposalStatus: AiChatMessage["proposalStatus"] = result.proposal ? "pending" : undefined;
       if (result.proposal && !settings.confirmAiEdits && await onApplyProposal(documentId, result.proposal)) proposalStatus = "applied";
-      const setForDocument = (update: (current: AiChatMessage[]) => AiChatMessage[]) => {
-        setSessions((current) => ({ ...current, [documentId]: update(current[documentId] ?? []) }));
-      };
-      setForDocument((current) => [...current, {
-        id: assistantId, role: "assistant", content: result.reply, reasoning: result.reasoning,
-        tools: result.tools, proposal: result.proposal, proposalStatus, promptTokens: result.promptTokens,
+      commitSession(documentId, targetDocument.path, (current) => [...current, {
+        id: newId(), role: "assistant", content: result.reply, reasoning: result.reasoning,
+        timeline: result.timeline, tools: result.tools, proposal: result.proposal, proposalStatus,
+        promptTokens: result.promptTokens,
       }]);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally { setRunning(false); setStatus(""); setLiveText(""); }
+      setError(errorText(cause));
+    } finally {
+      setRunning(false); setStatus(""); setLiveText(""); setLiveRoundReasoning(""); setLiveTimeline([]);
+    }
   };
   const copy = async (message: AiChatMessage) => {
     await navigator.clipboard.writeText(message.content);
@@ -121,8 +219,8 @@ export function AiPanel({
   };
 
   const clampPosition = (x: number, y: number) => {
-    const width = panelRef.current?.offsetWidth ?? 400;
-    const height = panelRef.current?.offsetHeight ?? 560;
+    const width = panelRef.current?.offsetWidth ?? displaySize.width;
+    const height = panelRef.current?.offsetHeight ?? displaySize.height;
     return {
       x: Math.round(Math.min(Math.max(6, x), Math.max(6, window.innerWidth - width - 6))),
       y: Math.round(Math.min(Math.max(60, y), Math.max(60, window.innerHeight - Math.min(height, 180) - 6))),
@@ -149,14 +247,45 @@ export function AiPanel({
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
-
-  const traceOpen = liveTools.length > 0 || Boolean(liveText || liveReasoning);
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!floating) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origin = { width: displaySize.width, height: displaySize.height };
+    const panelBox = panelRef.current?.getBoundingClientRect();
+    const panelLeft = panelBox?.left ?? displayPos.x;
+    const panelTop = panelBox?.top ?? displayPos.y;
+    const maxWidth = Math.max(320, Math.min(920, window.innerWidth - panelLeft - 6));
+    const maxHeight = Math.max(360, window.innerHeight - panelTop - 6);
+    setResizing(true);
+    const move = (moveEvent: PointerEvent) => {
+      const next = {
+        width: Math.round(Math.max(320, Math.min(maxWidth, origin.width + moveEvent.clientX - startX))),
+        height: Math.round(Math.max(360, Math.min(maxHeight, origin.height + moveEvent.clientY - startY))),
+      };
+      floatSizeRef.current = next;
+      setFloatSize(next);
+    };
+    const up = () => {
+      setResizing(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      if (floatSizeRef.current) {
+        onFloatingResize(floatSizeRef.current);
+        if (floatPosRef.current) onFloatingPosition(clampPosition(floatPosRef.current.x, floatPosRef.current.y));
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
 
   return (
     <aside
       ref={panelRef}
-      className={`ai-panel ${visible ? "open" : ""} ${floating ? "floating" : ""} ${dragging ? "dragging" : ""}`}
-      style={floating ? { left: displayPos.x, top: displayPos.y } as CSSProperties : undefined}
+      className={`ai-panel ${visible ? "open" : ""} ${floating ? "floating" : ""} ${dragging ? "dragging" : ""} ${resizing ? "resizing" : ""}`}
+      style={floating ? { left: displayPos.x, top: displayPos.y, width: displaySize.width, height: displaySize.height } as CSSProperties : undefined}
       aria-hidden={!visible}
     >
       <header className={`ai-panel-header ${floating ? "draggable" : ""}`} onPointerDown={startDrag}>
@@ -170,11 +299,13 @@ export function AiPanel({
       <div className="ai-context-bar">
         <FileText size={13} /><span>{document?.name ?? "没有打开的文档"}</span>
         {document && <i>{document.content.split("\n").length} 行</i>}
-        {messages.length > 0 && <button onClick={() => setMessages([])} title="清空当前文档的对话"><Trash2 size={13} /></button>}
+        {messages.length > 0 && <button onClick={clearChat} title="清空当前文档的对话"><Trash2 size={13} /></button>}
       </div>
 
-      <div className="ai-messages">
-        {!document ? (
+      <div className="ai-messages" ref={messagesBoxRef} onScroll={handleMessagesScroll}>
+        {historyLoading ? (
+          <div className="ai-empty"><LoaderCircle className="spin" size={24} /><p>正在读取历史对话…</p></div>
+        ) : !document ? (
           <div className="ai-empty"><Bot size={34} /><h3>打开一篇文档开始协作</h3><p>每篇文档拥有独立的对话、工具记录和修改建议。</p></div>
         ) : messages.length === 0 && !running ? (
           <div className="ai-empty">
@@ -189,85 +320,129 @@ export function AiPanel({
         ) : (
           messages.map((message) => (
             <article className={`ai-message ${message.role}`} key={message.id}>
-              {message.role === "assistant" && message.reasoning && (
-                <details className="ai-thinking"><summary><Brain size={12} />思考过程<ChevronDown size={11} /></summary><div>{message.reasoning}</div></details>
-              )}
               <div className="ai-message-content"><MarkdownPreview content={message.content} /></div>
-              {message.role === "assistant" && ((message.tools?.length ?? 0) > 0 || message.proposal) && (
-                <WorkTrace tools={message.tools ?? []} proposal={message.proposal} proposalStatus={message.proposalStatus} onApply={() => message.proposal && document && void apply(document.id, message.id, message.proposal)} onDiscard={() => updateMessage(message.id, { proposalStatus: "discarded" })} />
-              )}
+              {message.role === "assistant" && (() => {
+                const timeline = message.timeline ?? [
+                  ...(message.reasoning ? [{ id: `${message.id}-legacy-reasoning`, type: "reasoning" as const, text: message.reasoning }] : []),
+                  ...(message.tools ?? []).map((event) => ({ id: `legacy-tool-${event.id}`, type: "tool" as const, event })),
+                ];
+                if (timeline.length === 0 && !message.proposal) return null;
+                return (
+                  <ProcessTimeline
+                    timeline={timeline}
+                    proposal={message.proposal}
+                    proposalStatus={message.proposalStatus}
+                    onApply={() => message.proposal && document && void apply(document.id, message.id, message.proposal)}
+                    onDiscard={() => updateMessage(message.id, { proposalStatus: "discarded" })}
+                  />
+                );
+              })()}
               {message.role === "assistant" && <div className="ai-message-actions"><button onClick={() => void copy(message)}>{copied === message.id ? <Check size={12} /> : <FileText size={12} />}{copied === message.id ? "已复制" : "复制"}</button><button onClick={() => document && onInsertAnswer(document.id, message.content)}><Plus size={12} />加入正文</button>{message.promptTokens ? <span>{message.promptTokens} tokens</span> : null}</div>}
             </article>
           ))
         )}
         {running && (
           <div className="ai-running">
-            <div className="ai-running-status"><LoaderCircle className="spin" size={13} /><span>{status || "正在处理…"}</span></div>
-            {liveReasoning && <details className="ai-thinking live"><summary><Brain size={12} />正在思考<ChevronDown size={11} /></summary><div>{liveReasoning}</div></details>}
+            <div className="ai-running-status"><LoaderCircle className="spin" size={12} /><span>{status || "正在处理…"}</span></div>
             {liveText && <div className="ai-streaming-text">{liveText}<i /></div>}
-            {liveTools.length > 0 && <WorkTrace tools={liveTools} open={traceOpen} subtle />}
+            {(liveTimeline.length > 0 || liveRoundReasoning) && (
+              <ProcessTimeline timeline={liveTimeline} liveReasoning={liveRoundReasoning} running />
+            )}
           </div>
         )}
         {error && <div className="ai-error"><span>{error}</span>{!provider && <button onClick={onOpenSettings}>打开设置</button>}</div>}
         <div ref={bottomRef} />
+        {!following && messages.length > 0 && (
+          <button className="ai-scroll-bottom" onClick={() => scrollToBottom(true)}><ChevronDown size={13} />回到底部</button>
+        )}
       </div>
 
       <div className="ai-composer">
-        <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
-        }} placeholder={document ? "让 AI 阅读、总结或修改当前文档…" : "请先打开文档"} disabled={!document || running} rows={3} />
+        <div className="ai-input-wrap">
+          <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
+          }} placeholder={document ? "给当前文档的 AI 发消息…" : "请先打开文档"} disabled={!document || running || historyLoading} rows={2} />
+          <span className="ai-input-hint">Enter 发送 · Shift+Enter 换行</span>
+        </div>
         <div className="ai-composer-options">
           <button className={thinking ? "active" : ""} onClick={() => setThinking((value) => !value)} title="开启后会显示模型思考过程（需模型支持）"><Brain size={13} />思考</button>
           <button className={webEnabled ? "active" : ""} onClick={() => setWebEnabled((value) => !value)} title="允许 AI 联网搜索和读取网页"><Globe2 size={13} />联网</button>
-          <span>{webEnabled ? "可用搜索与网页读取" : "仅本地工具"}</span>
-        </div>
-        <div className="ai-composer-bottom">
-          <span><Search size={12} />Enter 发送 · Shift+Enter 换行</span>
-          <button onClick={() => void send()} disabled={!input.trim() || running || !document} title="发送" aria-label="发送"><Send size={15} /></button>
+          {webKeyMissing && <button className="ai-web-warning" onClick={onOpenSettings} title="没有 DeepSeek 供应商时可填写联网搜索专用 Key"><AlertTriangle size={12} />需 DeepSeek Key</button>}
+          <span className="ai-composer-spacer" />
+          <button className="ai-send-button" onClick={() => void send()} disabled={!input.trim() || running || !document || historyLoading} title="发送" aria-label="发送"><Send size={15} /></button>
         </div>
       </div>
       <footer className="ai-panel-footer">AI 可能出错，请检查修改差异；磁盘文件需手动保存。</footer>
+      {floating && <div className="ai-resize-handle" onPointerDown={startResize} title="拖动调整窗口大小" aria-label="调整 AI 悬浮窗大小" role="separator" />}
     </aside>
   );
 }
 
-function WorkTrace({ tools, proposal, proposalStatus, onApply, onDiscard, open = false, subtle = false }: {
-  tools: AiToolEvent[];
+function timelinePreview(text: string) {
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.length > 40 ? `${compact.slice(0, 40)}…` : compact || "思考";
+}
+
+function toolSummary(event: AiToolEvent) {
+  const base = toolLabels[event.name] ?? event.name;
+  if (event.name === "get_document_info") return "查看文档结构";
+  if (!event.detail) return base;
+  return `${base} · ${event.detail}`;
+}
+
+function ProcessTimeline({ timeline, liveReasoning = "", running = false, proposal, proposalStatus, onApply, onDiscard }: {
+  timeline: AiTimelineItem[];
+  liveReasoning?: string;
+  running?: boolean;
   proposal?: AiEditProposal | null;
   proposalStatus?: AiChatMessage["proposalStatus"];
   onApply?: () => void;
   onDiscard?: () => void;
-  open?: boolean;
-  subtle?: boolean;
 }) {
+  const count = timeline.length + (liveReasoning ? 1 : 0);
   const pending = proposal && proposalStatus === "pending";
   const statusLabel = proposalStatus === "applied" ? "已应用" : proposalStatus === "discarded" ? "已放弃" : pending ? "待确认" : "";
   const titleDiff = proposal && proposal.baseName !== proposal.name ? `文件名：${proposal.baseName} → ${proposal.name}` : "";
   return (
-    <details className={`ai-tool-trace ${subtle ? "subtle" : ""} ${pending ? "has-proposal" : ""}`} open={open}>
+    <details className={`ai-process ${running ? "live" : ""} ${pending ? "has-proposal" : ""}`} open={running || undefined}>
       <summary>
-        <Wrench size={12} />
-        <span>{tools.length > 0 ? `${tools.length} 次工具调用` : "工具记录"}</span>
-        {proposal && <em className={`trace-status ${proposalStatus ?? "pending"}`}>{proposalStatus === "pending" ? "含修改建议 · 待确认" : statusLabel}</em>}
+        <span><Wrench size={11} />{running ? "执行过程" : "思考与工具"} · {count} 项{proposal ? " · 含修改建议" : ""}</span>
         <ChevronDown size={11} />
       </summary>
-      <div className="ai-tool-body">
-        {tools.map((event) => (
-          <div className="ai-tool-row" key={event.id}>
-            <span>{event.status === "running" ? <LoaderCircle className="spin" size={11} /> : <Check size={11} />}{toolNames[event.name] ?? event.name}</span>
-            <small>{event.detail}</small>
-            {event.result && <details className="ai-tool-result"><summary>查看结果</summary><pre>{event.result.slice(0, 1400)}</pre></details>}
-          </div>
+      <div className="ai-process-body">
+        {timeline.map((item) => item.type === "reasoning" ? (
+          <details className="process-item reasoning" key={item.id}>
+            <summary><Brain size={12} /><span>思考 · {timelinePreview(item.text)}</span><ChevronDown size={10} /></summary>
+            <div className="process-detail">{item.text}</div>
+          </details>
+        ) : (
+          <details className="process-item tool" key={item.id}>
+            <summary>
+              {item.event.status === "running" ? <LoaderCircle className="spin" size={11} /> : <Wrench size={11} />}
+              <span>{toolSummary(item.event)}</span>
+              {item.event.status === "done" && <Check className="process-ok" size={10} />}
+              <ChevronDown size={10} />
+            </summary>
+            <div className="process-detail"><pre>{item.event.result || "正在执行…"}</pre></div>
+          </details>
         ))}
+        {liveReasoning && (
+          <details className="process-item reasoning live" open>
+            <summary><Brain size={12} /><span>思考 · {timelinePreview(liveReasoning)}</span><ChevronDown size={10} /></summary>
+            <div className="process-detail">{liveReasoning}</div>
+          </details>
+        )}
         {proposal && (
-          <div className={`ai-edit-card ${proposalStatus ?? "pending"}`}>
-            <div className="ai-edit-title"><WandSparkles size={13} /><strong>文档修改建议</strong><span>{statusLabel}</span></div>
-            <p>{proposal.summary}</p>
-            {titleDiff && <div className="ai-rename-diff">{titleDiff}</div>}
-            {proposalPreview(proposal) && <pre>{proposalPreview(proposal)}</pre>}
-            {pending && <div className="ai-edit-actions"><button onClick={onDiscard}>放弃</button><button className="apply" onClick={onApply}><Check size={13} />应用到编辑器</button></div>}
-            {proposalStatus === "applied" && <small>内容已进入编辑器，点击顶部“保存”后写入磁盘。</small>}
-          </div>
+          <details className="ai-proposal-details">
+            <summary><WandSparkles size={12} /><span>文档修改建议</span><em className={proposalStatus ?? "pending"}>{statusLabel}</em><ChevronDown size={10} /></summary>
+            <div className={`ai-edit-card ${proposalStatus ?? "pending"}`}>
+              <p>{proposal.summary}</p>
+              {titleDiff && <div className="ai-rename-diff">{titleDiff}</div>}
+              {proposalPreview(proposal) && <pre>{proposalPreview(proposal)}</pre>}
+              {pending && <div className="ai-edit-actions"><button onClick={onDiscard}>放弃</button><button className="apply" onClick={onApply}><Check size={12} />应用到编辑器</button></div>}
+              {proposalStatus === "applied" && <small>内容已进入编辑器，点击顶部“保存”后写入磁盘。</small>}
+            </div>
+          </details>
         )}
       </div>
     </details>

@@ -4,6 +4,7 @@ import type {
   AiCompletion,
   AiEditProposal,
   AiStreamEvent,
+  AiTimelineItem,
   AiToolCall,
   AiToolEvent,
   MarkdownDocument,
@@ -86,9 +87,25 @@ interface RunAgentOptions {
   webEnabled: boolean;
   onStatus: (status: string) => void;
   onTool: (event: AiToolEvent) => void;
+  onTimeline?: (item: AiTimelineItem) => void;
   onRound?: () => void;
   onDelta?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
+}
+
+export interface AgentResult {
+  reply: string;
+  reasoning: string;
+  timeline: AiTimelineItem[];
+  proposal: AiEditProposal | null;
+  tools: AiToolEvent[];
+  promptTokens: number;
+}
+
+function formatLocalTime(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+  return `${date.getFullYear()}年${pad(date.getMonth() + 1)}月${pad(date.getDate())}日 ${weekdays[date.getDay()]} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 async function streamCompletion(
@@ -108,14 +125,6 @@ async function streamCompletion(
   await invoke("ai_completion_stream", { messages, tools, thinking, onEvent: channel });
   if (!completion) throw new Error("AI 流式响应未正常结束。");
   return completion;
-}
-
-export interface AgentResult {
-  reply: string;
-  reasoning: string;
-  proposal: AiEditProposal | null;
-  tools: AiToolEvent[];
-  promptTokens: number;
 }
 
 type ApiMessage = {
@@ -320,28 +329,36 @@ export function proposalPreview(proposal: AiEditProposal) {
 }
 
 export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentResult> {
-  const { input, document, history, workspaces, thinking, webEnabled, onStatus, onTool, onRound, onDelta, onReasoning } = options;
+  const { input, document, history, workspaces, thinking, webEnabled, onStatus, onTool, onTimeline, onRound, onDelta, onReasoning } = options;
   const draft = new WorkingDocument(document.content, document.name);
   const messages: ApiMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...history.filter((message) => message.content.trim()).slice(-10).map((message) => ({ role: message.role, content: message.content })),
-    { role: "user", content: `${input}\n\n〔当前文档：${document.name}；路径：${document.path ?? "尚未保存"}；请通过工具读取内容。〕` },
+    { role: "user", content: `${input}\n\n〔当前文档：${document.name}；路径：${document.path ?? "尚未保存"}；请通过工具读取内容。〕\n〔发送时间：${formatLocalTime(new Date())}〕` },
   ];
   const events: AiToolEvent[] = [];
+  const timeline: AiTimelineItem[] = [];
   const tools = buildAiTools(webEnabled);
   let promptTokens = 0;
   let reply = "";
   let reasoning = "";
-  const collectReasoning = (delta: string) => {
-    reasoning += delta;
-    onReasoning?.(delta);
-  };
 
   for (let round = 0; round < 8; round++) {
     onRound?.();
     onStatus(round ? "正在整理修改与回答…" : thinking ? "正在思考…" : "正在生成回答…");
+    let roundReasoning = "";
+    const collectReasoning = (delta: string) => {
+      roundReasoning += delta;
+      onReasoning?.(delta);
+    };
     const completion = await streamCompletion(messages, tools, thinking, onDelta, collectReasoning);
     promptTokens += completion.promptTokens;
+    if (roundReasoning.trim()) {
+      reasoning += (reasoning ? "\n\n" : "") + roundReasoning;
+      const step: AiTimelineItem = { id: `reason-${round}-${Date.now()}`, type: "reasoning", text: roundReasoning };
+      timeline.push(step);
+      onTimeline?.(step);
+    }
     if (!completion.toolCalls.length) {
       reply = completion.content.trim();
       break;
@@ -359,7 +376,10 @@ export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentR
         id: `${call.id}-${events.length}`, name: call.name, detail: toolDetail(call), status: "running",
       };
       events.push(event);
+      const runningStep: AiTimelineItem = { id: `tool-${event.id}`, type: "tool", event };
+      timeline.push(runningStep);
       onTool(event);
+      onTimeline?.(runningStep);
       onStatus(toolStatus(call));
       let result: string;
       try {
@@ -369,7 +389,11 @@ export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentR
       }
       const done = { ...event, status: "done" as const, result };
       events[events.length - 1] = done;
+      const doneStep: AiTimelineItem = { id: `tool-${event.id}`, type: "tool", event: done };
+      const index = timeline.findIndex((item) => item.id === runningStep.id);
+      if (index >= 0) timeline[index] = doneStep;
       onTool(done);
+      onTimeline?.(doneStep);
       messages.push({ role: "tool", tool_call_id: call.id, content: result });
     }
   }
@@ -387,5 +411,5 @@ export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentR
     summary: summaries.join("；"),
     changes: draft.changes,
   };
-  return { reply, reasoning, proposal, tools: events, promptTokens };
+  return { reply, reasoning, timeline, proposal, tools: events, promptTokens };
 }

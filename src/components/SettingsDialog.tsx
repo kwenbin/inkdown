@@ -100,7 +100,7 @@ export function SettingsDialog({ settings, onSave, onClose }: SettingsDialogProp
               ))}
             </div>
             <button className="add-provider" onClick={addProvider}><Plus size={15} />添加 AI 服务</button>
-            <label className="settings-web-key"><span><strong>联网搜索专用 API Key（可选）</strong><small>留空时复用当前 AI 服务的 Key，调用 DeepSeek 搜索与网页读取接口。</small></span><input type="password" value={draft.webSearchKey} onChange={(event) => setDraft((current) => ({ ...current, webSearchKey: event.target.value }))} placeholder="留空复用当前服务 Key" autoComplete="off" /></label>
+            <label className="settings-web-key"><span><strong>联网搜索专用 DeepSeek API Key（可选）</strong><small>留空时仅复用已配置的 DeepSeek 供应商 Key；没有 DeepSeek 供应商时需在此填写。</small></span><input type="password" value={draft.webSearchKey} onChange={(event) => setDraft((current) => ({ ...current, webSearchKey: event.target.value }))} placeholder="联网需要 DeepSeek Key" autoComplete="off" /></label>
             <label className="settings-toggle"><span><strong>应用 AI 修改前需要确认</strong><small>建议开启。所有修改先以差异卡片展示，不会直接覆盖文档。</small></span><input type="checkbox" checked={draft.confirmAiEdits} onChange={(event) => setDraft((current) => ({ ...current, confirmAiEdits: event.target.checked }))} /></label>
           </section>
 

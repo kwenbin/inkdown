@@ -27,6 +27,13 @@ pub struct FloatingPosition {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FloatingSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     #[serde(default)]
     pub providers: Vec<AiProvider>,
@@ -45,6 +52,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub ai_floating_position: Option<FloatingPosition>,
     #[serde(default)]
+    pub ai_floating_size: Option<FloatingSize>,
+    #[serde(default)]
     pub web_search_key: String,
 }
 
@@ -59,6 +68,7 @@ impl Default for AppSettings {
             ai_panel_open: false,
             ai_floating: false,
             ai_floating_position: None,
+            ai_floating_size: None,
             web_search_key: String::new(),
         }
     }

@@ -297,13 +297,13 @@ fn web_key(app: &tauri::AppHandle) -> Result<String, String> {
     if !settings.web_search_key.trim().is_empty() {
         return Ok(settings.web_search_key.trim().to_string());
     }
-    let provider = settings.active_provider_id.as_ref()
+    let is_deepseek = |provider: &AiProvider| provider.base_url.to_lowercase().contains("deepseek") && !provider.api_key.trim().is_empty();
+    let active_same = settings.active_provider_id.as_ref()
         .and_then(|id| settings.providers.iter().find(|provider| &provider.id == id))
-        .or_else(|| settings.providers.first())
-        .ok_or_else(|| "请先配置 AI 服务，或填写联网搜索专用 API Key。".to_string())?;
-    if provider.api_key.trim().is_empty() {
-        return Err("请先填写 AI 服务 API Key，或在设置中配置联网搜索专用 Key。".into());
-    }
+        .filter(|provider| is_deepseek(provider));
+    let provider = active_same
+        .or_else(|| settings.providers.iter().find(|provider| is_deepseek(provider)))
+        .ok_or_else(|| "联网搜索需要使用 DeepSeek 接口。当前没有可用的 DeepSeek 供应商，请在设置中填写联网搜索专用 DeepSeek API Key。".to_string())?;
     Ok(provider.api_key.trim().to_string())
 }
 

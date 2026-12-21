@@ -81,6 +81,7 @@ export interface AppSettings {
   aiPanelOpen: boolean;
   aiFloating: boolean;
   aiFloatingPosition: { x: number; y: number } | null;
+  aiFloatingSize: { width: number; height: number } | null;
   webSearchKey: string;
 }
 
@@ -129,11 +130,16 @@ export interface AiEditProposal {
   changes: string[];
 }
 
+export type AiTimelineItem =
+  | { id: string; type: "reasoning"; text: string }
+  | { id: string; type: "tool"; event: AiToolEvent };
+
 export interface AiChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   reasoning?: string;
+  timeline?: AiTimelineItem[];
   tools?: AiToolEvent[];
   proposal?: AiEditProposal | null;
   proposalStatus?: "pending" | "applied" | "discarded";

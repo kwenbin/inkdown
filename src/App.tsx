@@ -32,7 +32,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type UIEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type UIEvent } from "react";
 import { AiPanel } from "./components/AiPanel";
 import { EditorPane, type EditorScrollMetrics } from "./components/EditorPane";
 import { HistoryDialog } from "./components/HistoryDialog";
@@ -62,7 +62,7 @@ import type {
 const MARKDOWN_FILTERS = [{ name: "Markdown", extensions: ["md", "markdown"] }];
 const DEFAULT_SETTINGS: AppSettings = {
   providers: [], activeProviderId: null, confirmAiEdits: true, fontScale: 100, maxVersions: 10,
-  aiPanelOpen: false, aiFloating: false, aiFloatingPosition: null, webSearchKey: "",
+  aiPanelOpen: false, aiFloating: false, aiFloatingPosition: null, aiFloatingSize: null, webSearchKey: "",
 };
 const newDocumentId = () => crypto.randomUUID();
 function isDocumentDirty(document: DocumentState) {
@@ -102,6 +102,11 @@ export default function App() {
   const [workspacesHydrated, setWorkspacesHydrated] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [splitRatio, setSplitRatio] = useState(() => {
+    const saved = Number(window.localStorage.getItem("inkdown.splitRatio"));
+    return saved >= 0.25 && saved <= 0.75 ? saved : 0.5;
+  });
+  const [splitDragging, setSplitDragging] = useState(false);
   const [busy, setBusy] = useState<"open" | "save" | "folder" | "pdf" | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -119,6 +124,7 @@ export default function App() {
   const documentsRef = useRef<DocumentState[]>([]);
   const allowCloseRef = useRef(false);
   const editorViewRef = useRef<EditorView | null>(null);
+  const editorWorkspaceRef = useRef<HTMLElement | null>(null);
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
   const scrollSyncRef = useRef<{ source: "editor" | "preview"; until: number } | null>(null);
 
@@ -468,8 +474,9 @@ export default function App() {
         try {
           await invoke("remove_replaced_markdown_file", { oldPath: originalPath, newPath: metadata.path });
           await invoke("move_document_history", { oldPath: originalPath, newPath: metadata.path });
+          await invoke("move_ai_chat", { oldPath: originalPath, newPath: metadata.path });
         } catch (removeError) {
-          removalWarning = `；旧文件未移除：${errorMessage(removeError)}`;
+          removalWarning = `；重命名收尾失败：${errorMessage(removeError)}`;
         }
       }
       updateDocument(document.id, (current) => ({
@@ -553,6 +560,30 @@ export default function App() {
     if (view) insertMarkdownBlock(view, markdown);
     setTableEditorOpen(false);
   }, []);
+
+  const startSplitDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const container = editorWorkspaceRef.current;
+    if (!container) return;
+    event.preventDefault();
+    const rect = container.getBoundingClientRect();
+    let latest = splitRatio;
+    setSplitDragging(true);
+    window.document.body.classList.add("resizing-split");
+    const move = (moveEvent: PointerEvent) => {
+      const next = Math.min(0.75, Math.max(0.25, (moveEvent.clientX - rect.left) / rect.width));
+      latest = Math.round(next * 1000) / 1000;
+      setSplitRatio(latest);
+    };
+    const up = () => {
+      setSplitDragging(false);
+      window.document.body.classList.remove("resizing-split");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.localStorage.setItem("inkdown.splitRatio", String(latest));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }, [splitRatio]);
 
   const applyAiProposal = useCallback(async (documentId: string, proposal: AiEditProposal) => {
     const target = documentsRef.current.find((item) => item.id === documentId);
@@ -914,7 +945,11 @@ export default function App() {
                 </div>
               </div>
 
-              <section className={`editor-workspace mode-${viewMode}`}>
+              <section
+                ref={editorWorkspaceRef}
+                className={`editor-workspace mode-${viewMode} ${splitDragging ? "split-dragging" : ""}`}
+                style={{ "--editor-split": `${splitRatio * 100}%` } as CSSProperties}
+              >
                 {(viewMode === "edit" || viewMode === "split") && (
                   <div className="workspace-pane editor-pane">
                     <div className="pane-heading">
@@ -933,6 +968,20 @@ export default function App() {
                       />
                     </div>
                   </div>
+                )}
+                {viewMode === "split" && (
+                  <div
+                    className="workspace-splitter"
+                    onPointerDown={startSplitDrag}
+                    onDoubleClick={() => { setSplitRatio(0.5); window.localStorage.setItem("inkdown.splitRatio", "0.5"); }}
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="拖动调整编辑区与预览区宽度"
+                    aria-valuemin={25}
+                    aria-valuemax={75}
+                    aria-valuenow={Math.round(splitRatio * 100)}
+                    title="左右拖动调整宽度，双击恢复等宽"
+                  ><i /></div>
                 )}
                 {(viewMode === "split" || viewMode === "preview") && (
                   <div className="workspace-pane preview-pane">
@@ -995,6 +1044,7 @@ export default function App() {
           onOpenSettings={() => setSettingsOpen(true)}
           onToggleFloating={() => updateSettings({ aiFloating: !settings.aiFloating })}
           onFloatingPosition={(position) => updateSettings({ aiFloatingPosition: position })}
+          onFloatingResize={(size) => updateSettings({ aiFloatingSize: size })}
           onApplyProposal={applyAiProposal}
           onInsertAnswer={insertAiAnswer}
         />

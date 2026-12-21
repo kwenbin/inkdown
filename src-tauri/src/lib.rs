@@ -1,4 +1,5 @@
 mod ai;
+mod chats;
 mod history;
 mod settings;
 
@@ -518,7 +519,11 @@ pub fn run() {
             history::list_document_versions,
             history::save_document_version,
             history::move_document_history,
-            history::delete_document_version
+            history::delete_document_version,
+            chats::load_ai_chat,
+            chats::save_ai_chat,
+            chats::delete_ai_chat,
+            chats::move_ai_chat
         ])
         .run(tauri::generate_context!())
         .expect("error while running Inkdown");

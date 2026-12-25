@@ -15,7 +15,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "highlight.js/styles/github.css";
 import "katex/dist/katex.min.css";
-import { markdownSanitizeSchema, normalizeMarkdownMath, rehypeHeadingIds, remarkLocalImages } from "../markdown";
+import { markdownSanitizeSchema, normalizeMarkdownMath, preserveMarkdownWhitespace, rehypeHeadingIds, remarkLocalImages } from "../markdown";
 import type { LocalImageAsset, Notify } from "../types";
 import { BlockActions } from "./BlockActions";
 
@@ -322,7 +322,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           },
         }}
       >
-        {normalizeMarkdownMath(content)}
+        {preserveMarkdownWhitespace(normalizeMarkdownMath(content))}
       </ReactMarkdown>
     </article>
   );

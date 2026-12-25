@@ -33,7 +33,7 @@ const editorTheme = EditorView.theme({
     fontSize: "15px",
   },
   ".cm-content": {
-    padding: "28px 28px 40vh",
+    padding: "28px 28px 40vh 6px",
     caretColor: "#d26743",
     maxWidth: "920px",
   },
@@ -50,7 +50,11 @@ const editorTheme = EditorView.theme({
     backgroundColor: "#ffffff",
     color: "#b4b4ae",
     border: "none",
-    padding: "0 4px 0 14px",
+    padding: "0 0 0 6px",
+  },
+  ".cm-lineNumbers .cm-gutterElement": {
+    minWidth: "5ch",
+    padding: "0 2px 0 3px",
   },
   ".cm-gutterElement": {
     lineHeight: "1.85",

@@ -186,6 +186,189 @@ export function normalizeMarkdownMath(content: string): string {
   return output.join("\n");
 }
 
+const NBSP = "\u00A0";
+
+function isTableDelimiterLine(line: string) {
+  return /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/.test(line);
+}
+
+function isStructuralMarkdownLine(rest: string) {
+  return /^#{1,6}(?:[ \t]|$)/.test(rest)
+    || rest.startsWith(">")
+    || /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/.test(rest)
+    || /^(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(rest)
+    || rest.startsWith("|")
+    || /^<[A-Za-z/!?]/.test(rest)
+    || /^\[[^\]]+\]:/.test(rest)
+    || rest.startsWith("$$");
+}
+
+function protectInlineWhitespace(line: string) {
+  let output = "";
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index];
+    if (char === "\\" && index + 1 < line.length) {
+      output += char + line[index + 1];
+      index += 2;
+      continue;
+    }
+    if (char === "`") {
+      let run = 1;
+      while (line[index + run] === "`") run += 1;
+      const marker = "`".repeat(run);
+      const close = line.indexOf(marker, index + run);
+      if (close >= 0) {
+        output += line.slice(index, close + run);
+        index = close + run;
+        continue;
+      }
+      output += marker;
+      index += run;
+      continue;
+    }
+    if (char === "$") {
+      if (line[index + 1] === "$") {
+        const close = line.indexOf("$$", index + 2);
+        if (close >= 0) {
+          output += line.slice(index, close + 2);
+          index = close + 2;
+          continue;
+        }
+        output += "$$";
+        index += 2;
+        continue;
+      }
+      const close = findClosingSingleDollar(line, index + 1);
+      if (close > index + 1) {
+        output += line.slice(index, close + 1);
+        index = close + 1;
+        continue;
+      }
+      output += char;
+      index += 1;
+      continue;
+    }
+    if (char === "<") {
+      const close = line.indexOf(">", index + 1);
+      if (close > index) {
+        output += line.slice(index, close + 1);
+        index = close + 1;
+        continue;
+      }
+    }
+    if (char === "]" && line[index + 1] === "(") {
+      let depth = 0;
+      let cursor = index + 1;
+      while (cursor < line.length) {
+        const current = line[cursor];
+        if (current === "\\") {
+          cursor += 2;
+          continue;
+        }
+        if (current === "(") depth += 1;
+        else if (current === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            cursor += 1;
+            break;
+          }
+        }
+        cursor += 1;
+      }
+      output += line.slice(index, cursor);
+      index = cursor;
+      continue;
+    }
+    if (char === " ") {
+      let end = index;
+      while (line[end] === " ") end += 1;
+      const count = end - index;
+      if (count >= 2) {
+        output += NBSP.repeat(count);
+        index = end;
+        continue;
+      }
+      output += char;
+      index += 1;
+      continue;
+    }
+    output += char;
+    index += 1;
+  }
+  return output;
+}
+
+/**
+ * Makes meaningful spaces visible in preview without touching the saved file:
+ * - leading spaces on plain paragraph lines (up to 3, or lazy continuation lines) become NBSP
+ *   so Markdown does not treat them as insignificant indentation;
+ * - runs of two or more spaces inside normal text become NBSP so HTML does not collapse them;
+ * - fenced code, indented code, inline code, math, HTML tags, link destinations and structural
+ *   Markdown lines (lists, quotes, headings, tables, fences) are left untouched.
+ */
+export function preserveMarkdownWhitespace(markdown: string) {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const output: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  let blockMath = false;
+  let previousKind: "blank" | "paragraph" | "other" = "other";
+
+  for (const line of lines) {
+    if (fence) {
+      output.push(line);
+      const match = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (match && match[1][0] === fence.char && match[1].length >= fence.length) fence = null;
+      previousKind = "other";
+      continue;
+    }
+    if (blockMath) {
+      output.push(line);
+      if (line.includes("$$")) blockMath = false;
+      previousKind = "other";
+      continue;
+    }
+    const fenceStart = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+    if (fenceStart) {
+      fence = { char: fenceStart[1][0], length: fenceStart[1].length };
+      output.push(line);
+      previousKind = "other";
+      continue;
+    }
+    if (!line.trim()) {
+      output.push(line);
+      previousKind = "blank";
+      continue;
+    }
+    if (line.trim().startsWith("$$") && line.indexOf("$$", line.indexOf("$$") + 2) < 0) {
+      blockMath = true;
+      output.push(line);
+      previousKind = "other";
+      continue;
+    }
+    if (isTableDelimiterLine(line)) {
+      output.push(line);
+      previousKind = "other";
+      continue;
+    }
+    const leading = line.match(/^ +/)?.[0].length ?? 0;
+    const rest = line.slice(leading);
+    if (leading >= 4 && previousKind !== "paragraph") {
+      output.push(line);
+      previousKind = "other";
+      continue;
+    }
+    if (isStructuralMarkdownLine(rest)) {
+      output.push(line);
+      previousKind = "other";
+      continue;
+    }
+    output.push(`${NBSP.repeat(leading)}${protectInlineWhitespace(rest)}`);
+    previousKind = "paragraph";
+  }
+  return output.join("\n");
+}
+
 function stripInlineMarkdown(value: string): string {
   return value
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")

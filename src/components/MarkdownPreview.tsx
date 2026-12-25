@@ -16,6 +16,7 @@ import remarkMath from "remark-math";
 import "highlight.js/styles/github.css";
 import "katex/dist/katex.min.css";
 import { markdownSanitizeSchema, normalizeMarkdownMath, rehypeHeadingIds, remarkLocalImages } from "../markdown";
+import type { LocalImageAsset } from "../types";
 
 const highlightLanguages = {
   ...common,
@@ -100,14 +101,6 @@ interface MarkdownPreviewProps {
   variant?: "preview" | "reading";
   basePath?: string | null;
   onInternalLinkClick?: (anchorId: string) => void;
-}
-
-interface LocalImageAsset {
-  path: string;
-  name: string;
-  mime: string;
-  dataUrl: string;
-  bytes: number;
 }
 
 function normalizeLocalImageSource(source: string) {

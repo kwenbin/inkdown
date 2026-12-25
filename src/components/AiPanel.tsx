@@ -105,6 +105,7 @@ export function AiPanel({
   const floatPosRef = useRef(floatPos);
   const floatSizeRef = useRef(floatSize);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const key = document?.id ?? "none";
   const messages = sessions[key] ?? [];
   const provider = settings.providers.find((item) => item.id === settings.activeProviderId) ?? settings.providers[0];
@@ -375,7 +376,26 @@ export function AiPanel({
             <h3>一起把这篇文档写得更好</h3>
             <p>我会先读取需要的行。修改只生成建议，应用与保存由你决定。</p>
             <div className="ai-suggestions">
-              {["总结这篇文档的结构", "检查错别字和不通顺的句子", "在文档末尾补充一个待办清单"].map((suggestion) => <button key={suggestion} onClick={() => void send(suggestion)}>{suggestion}<ChevronRight size={13} /></button>)}
+              {["总结这篇文档的结构", "检查错别字和不通顺的句子", "在文档末尾补充一个待办清单"].map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  title="填入输入框，可修改后再发送"
+                  onClick={() => {
+                    if (!document || running || historyLoading) return;
+                    setInput(suggestion);
+                    setError("");
+                    window.requestAnimationFrame(() => {
+                      const textarea = textareaRef.current;
+                      if (!textarea) return;
+                      textarea.focus();
+                      textarea.setSelectionRange(suggestion.length, suggestion.length);
+                    });
+                  }}
+                >
+                  {suggestion}<ChevronRight size={13} />
+                </button>
+              ))}
             </div>
             {!provider && <button className="ai-configure" onClick={onOpenSettings}><Plus size={14} />配置 AI 服务</button>}
           </div>
@@ -436,7 +456,7 @@ export function AiPanel({
               ))}
             </div>
           )}
-          <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
+          <textarea ref={textareaRef} value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
           }} placeholder={document ? "给当前文档的 AI 发消息…" : "请先打开文档"} disabled={!document || running || historyLoading} rows={2} />
           <span className="ai-input-hint">Enter 发送 · Shift+Enter 换行</span>

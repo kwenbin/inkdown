@@ -39,6 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { AiPanel } from "./components/AiPanel";
 import { EditorPane, type EditorScrollMetrics } from "./components/EditorPane";
 import { HistoryDialog } from "./components/HistoryDialog";
+import { ImageInsertDialog } from "./components/ImageInsertDialog";
 import { MarkdownPreview } from "./components/MarkdownPreview";
 import { MarkdownToolbar } from "./components/MarkdownToolbar";
 import { ReadingView } from "./components/ReadingView";
@@ -47,7 +48,7 @@ import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { TableEditorDialog } from "./components/TableEditorDialog";
 import { Welcome } from "./components/Welcome";
-import { applyMarkdownCommand, insertMarkdownBlock, type MarkdownCommand } from "./formatting";
+import { applyMarkdownCommand, insertImageMarkdown, insertMarkdownBlock, type MarkdownCommand } from "./formatting";
 import type {
   AiEditProposal,
   AppSettings,
@@ -120,6 +121,8 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsHydrated, setSettingsHydrated] = useState(false);
   const [tableEditorOpen, setTableEditorOpen] = useState(false);
+  const [imageEditorOpen, setImageEditorOpen] = useState(false);
+  const [imageInitialAlt, setImageInitialAlt] = useState("");
   const [cursorLine, setCursorLine] = useState(1);
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const document = useMemo(
@@ -619,8 +622,27 @@ export default function App() {
       if (editorViewRef.current) setTableEditorOpen(true);
       return;
     }
+    if (command === "image") {
+      const view = editorViewRef.current;
+      if (!view) return;
+      const selection = view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to);
+      setImageInitialAlt(/[\r\n]/.test(selection) ? "" : selection);
+      setImageEditorOpen(true);
+      return;
+    }
     const view = editorViewRef.current;
     if (view) applyMarkdownCommand(view, command);
+  }, []);
+
+  const closeImageEditor = useCallback(() => {
+    setImageEditorOpen(false);
+    window.requestAnimationFrame(() => editorViewRef.current?.focus());
+  }, []);
+
+  const confirmImageInsert = useCallback((alt: string, source: string) => {
+    const view = editorViewRef.current;
+    if (view) insertImageMarkdown(view, alt, source);
+    setImageEditorOpen(false);
   }, []);
 
   const closeTableEditor = useCallback(() => {
@@ -843,7 +865,7 @@ export default function App() {
       if (event.key === "Escape") {
         setShortcutsOpen(false); setSettingsOpen(false); setHistoryOpen(false); setExportMenuOpen(false);
       }
-      if (tableEditorOpen) return;
+      if (tableEditorOpen || imageEditorOpen) return;
       if (!event.ctrlKey || event.altKey) return;
       const key = event.key.toLocaleLowerCase();
       if (key === "n") {
@@ -871,7 +893,7 @@ export default function App() {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeDocument, newDocument, openFile, saveDocument, settings.aiPanelOpen, tableEditorOpen, updateSettings]);
+  }, [closeDocument, imageEditorOpen, newDocument, openFile, saveDocument, settings.aiPanelOpen, tableEditorOpen, updateSettings]);
 
   const statistics = useMemo(() => ({
     lines: document?.content ? document.content.split(/\r\n|\r|\n/).length : 0,
@@ -1150,6 +1172,14 @@ export default function App() {
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
       {tableEditorOpen && (
         <TableEditorDialog onConfirm={confirmTableEditor} onClose={closeTableEditor} />
+      )}
+      {imageEditorOpen && (
+        <ImageInsertDialog
+          initialAlt={imageInitialAlt}
+          documentPath={document?.path ?? null}
+          onConfirm={confirmImageInsert}
+          onClose={closeImageEditor}
+        />
       )}
       {toast && (
         <div className={`toast toast-${toast.type}`} role="status">

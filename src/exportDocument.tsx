@@ -162,13 +162,28 @@ export async function generateLongImage(content: string, basePath?: string | nul
   const { stage, cleanup } = await mountPreviewStage(content, basePath);
   try {
     const { toPng } = await import("html-to-image");
-    const height = Math.max(stage.scrollHeight, stage.offsetHeight, 200);
-    const pixelRatio = Math.min(2, Math.max(0.5, 30000 / height));
+    await document.fonts.ready;
+    const height = Math.ceil(Math.max(stage.scrollHeight, stage.offsetHeight, 200));
+    const pixelRatio = Math.min(2, Math.max(0.25, Math.min(16000 / EXPORT_WIDTH, 16000 / height)));
+    // The stage lives off-screen for layout; html-to-image copies its computed
+    // position into the cloned node, so reset the positioning before capture,
+    // otherwise the cloned content renders outside the foreignObject (blank PNG).
     const dataUrl = await toPng(stage, {
+      width: EXPORT_WIDTH,
+      height,
       backgroundColor: "#ffffff",
       pixelRatio,
       cacheBust: false,
-      style: { margin: "0", transform: "none" },
+      style: {
+        position: "relative",
+        left: "0px",
+        top: "0px",
+        right: "auto",
+        bottom: "auto",
+        zIndex: "0",
+        margin: "0",
+        transform: "none",
+      },
     });
     return { dataUrl, width: Math.round(EXPORT_WIDTH * pixelRatio), height: Math.round(height * pixelRatio), pixelRatio };
   } finally {

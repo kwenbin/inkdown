@@ -58,6 +58,14 @@ export interface DocumentState {
 
 export type ViewMode = "edit" | "split" | "preview" | "reading";
 
+export interface LocalImageAsset {
+  path: string;
+  name: string;
+  mime: string;
+  dataUrl: string;
+  bytes: number;
+}
+
 export interface ToastState {
   id: number;
   type: "success" | "error" | "info";

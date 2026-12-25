@@ -310,3 +310,17 @@ export function applyMarkdownCommand(view: EditorView, command: MarkdownCommand)
       break;
   }
 }
+
+export function buildImageMarkdown(alt: string, source: string) {
+  const cleanAlt = alt.replace(/[\r\n]+/g, " ").replace(/([\\\[\]])/g, "\\$1").trim();
+  let target = source.trim();
+  if (/^[A-Za-z]:\\/.test(target) || target.startsWith("\\\\")) target = target.replace(/\\/g, "/");
+  if (target && !(target.startsWith("<") && target.endsWith(">")) && /[\s()<>]/.test(target)) {
+    target = `<${target.replace(/</g, "%3C").replace(/>/g, "%3E")}>`;
+  }
+  return `![${cleanAlt}](${target})`;
+}
+
+export function insertImageMarkdown(view: EditorView, alt: string, source: string) {
+  insertMarkdownBlock(view, buildImageMarkdown(alt, source));
+}

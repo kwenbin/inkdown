@@ -207,7 +207,15 @@ pub async fn ai_completion_stream(
         payload["tool_choice"] = Value::String("auto".into());
     }
     if thinking {
+        // DeepSeek's OpenAI-compatible switch for enabling thinking.
         payload["thinking"] = json!({ "type": "enabled" });
+    } else {
+        // There is no unified "disable thinking" field across OpenAI-compatible
+        // servers, so cover the known implementations; these three fields are
+        // sent only when thinking is off.
+        payload["enable_thinking"] = json!(false);
+        payload["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        payload["reasoning_effort"] = json!("none");
     }
     let request = authorize(client(180)?.post(endpoint(&provider.base_url, "chat/completions")?), &provider.api_key)
         .header("Accept", "text/event-stream")

@@ -27,6 +27,7 @@ export const markdownSanitizeSchema = {
     h4: [...(defaultSchema.attributes?.h4 ?? []), "id"],
     h5: [...(defaultSchema.attributes?.h5 ?? []), "id"],
     h6: [...(defaultSchema.attributes?.h6 ?? []), "id"],
+    img: [...(defaultSchema.attributes?.img ?? []), "alt", "title", "width", "height"],
     code: [["className", /^language-./, "math-inline", "math-display"]],
   },
   protocols: {
@@ -38,6 +39,7 @@ export const markdownSanitizeSchema = {
 interface MarkdownNode {
   type?: string;
   url?: string;
+  value?: string;
   children?: MarkdownNode[];
 }
 
@@ -51,6 +53,16 @@ export function remarkLocalImages() {
       if (node.type === "image" && typeof node.url === "string" && node.url
         && !/^(https?:|data:|blob:|ink-local-image:)/i.test(node.url)) {
         node.url = `ink-local-image:${encodeURIComponent(node.url)}`;
+      }
+      if (node.type === "html" && typeof node.value === "string" && /<img\b/i.test(node.value)) {
+        node.value = node.value.replace(
+          /(<img\b[^>]*?\bsrc\s*=\s*)(["'])(.*?)\2/gi,
+          (match, prefix: string, quote: string, rawUrl: string) => {
+            const url = rawUrl.trim();
+            if (!url || /^(https?:|data:|blob:|ink-local-image:|#)/i.test(url)) return match;
+            return `${prefix}${quote}ink-local-image:${encodeURIComponent(url)}${quote}`;
+          },
+        );
       }
       for (const child of node.children ?? []) visit(child);
     };

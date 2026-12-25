@@ -142,7 +142,7 @@ type ApiMessage = {
   tool_call_id?: string;
 };
 
-function normalizeDocumentName(raw: string): { name: string } | { error: string } {
+export function normalizeDocumentName(raw: string): { name: string } | { error: string } {
   let value = raw.trim().replace(/[\r\n\t]+/g, " ").replace(/[. ]+$/g, "");
   if (!value) return { error: "文件名不能为空。" };
   if (value.length > 100) return { error: "文件名不能超过 100 个字符。" };

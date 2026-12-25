@@ -311,16 +311,25 @@ export function applyMarkdownCommand(view: EditorView, command: MarkdownCommand)
   }
 }
 
-export function buildImageMarkdown(alt: string, source: string) {
-  const cleanAlt = alt.replace(/[\r\n]+/g, " ").replace(/([\\\[\]])/g, "\\$1").trim();
+function escapeHtmlAttribute(value: string) {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function buildImageMarkdown(alt: string, source: string, width?: number | null) {
+  const cleanAlt = alt.replace(/[\r\n]+/g, " ").trim();
   let target = source.trim();
   if (/^[A-Za-z]:\\/.test(target) || target.startsWith("\\\\")) target = target.replace(/\\/g, "/");
+  if (width && Number.isFinite(width) && width > 0) {
+    const safeSrc = target.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return `<img src="${safeSrc}" alt="${escapeHtmlAttribute(cleanAlt)}" width="${Math.round(width)}" />`;
+  }
+  const escapedAlt = cleanAlt.replace(/([\\\[\]])/g, "\\$1");
   if (target && !(target.startsWith("<") && target.endsWith(">")) && /[\s()<>]/.test(target)) {
     target = `<${target.replace(/</g, "%3C").replace(/>/g, "%3E")}>`;
   }
-  return `![${cleanAlt}](${target})`;
+  return `![${escapedAlt}](${target})`;
 }
 
-export function insertImageMarkdown(view: EditorView, alt: string, source: string) {
-  insertMarkdownBlock(view, buildImageMarkdown(alt, source));
+export function insertImageMarkdown(view: EditorView, alt: string, source: string, width?: number | null) {
+  insertMarkdownBlock(view, buildImageMarkdown(alt, source, width));
 }

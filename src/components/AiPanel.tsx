@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type
 import { invoke } from "@tauri-apps/api/core";
 import { proposalPreview, runDocumentAgent } from "../ai/agent";
 import type {
-  AiChatMessage, AiEditProposal, AiImageAttachment, AiTimelineItem, AiToolEvent, AppSettings, DocumentState, Workspace,
+  AiChatMessage, AiEditProposal, AiImageAttachment, AiTimelineItem, AiToolEvent, AppSettings, DocumentState, Notify, Workspace,
 } from "../types";
 import { MarkdownPreview } from "./MarkdownPreview";
 
@@ -23,6 +23,27 @@ interface AiPanelProps {
   onFloatingResize: (size: { width: number; height: number }) => void;
   onApplyProposal: (documentId: string, proposal: AiEditProposal) => Promise<boolean>;
   onInsertAnswer: (documentId: string, content: string) => void;
+  onNotify?: Notify;
+}
+
+const AI_THINKING_KEY = "inkdown.ai.thinking";
+const AI_WEB_KEY = "inkdown.ai.webEnabled";
+
+function readStoredFlag(key: string, fallback: boolean) {
+  try {
+    const stored = window.localStorage.getItem(key);
+    return stored === null ? fallback : stored === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function storeFlag(key: string, value: boolean) {
+  try {
+    window.localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // Ignore storage failures (for example private mode); the toggle still works in memory.
+  }
 }
 
 const newId = () => crypto.randomUUID();
@@ -75,15 +96,15 @@ function mergeTimelineItem(current: AiTimelineItem[], item: AiTimelineItem) {
 
 export function AiPanel({
   visible, document, workspaces, settings, onOpenSettings, onMinimize, onToggleFloating,
-  onFloatingPosition, onFloatingResize, onApplyProposal, onInsertAnswer,
+  onFloatingPosition, onFloatingResize, onApplyProposal, onInsertAnswer, onNotify,
 }: AiPanelProps) {
   const [sessions, setSessions] = useState<Record<string, AiChatMessage[]>>({});
   const [historyLoading, setHistoryLoading] = useState(false);
   const [input, setInput] = useState("");
   const [pendingImages, setPendingImages] = useState<AiImageAttachment[]>([]);
   const [processingImages, setProcessingImages] = useState(false);
-  const [thinking, setThinking] = useState(false);
-  const [webEnabled, setWebEnabled] = useState(true);
+  const [thinking, setThinking] = useState(() => readStoredFlag(AI_THINKING_KEY, false));
+  const [webEnabled, setWebEnabled] = useState(() => readStoredFlag(AI_WEB_KEY, true));
   const [running, setRunning] = useState(false);
   const [status, setStatus] = useState("");
   const [liveTimeline, setLiveTimeline] = useState<AiTimelineItem[]>([]);
@@ -108,6 +129,10 @@ export function AiPanel({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const key = document?.id ?? "none";
   const messages = sessions[key] ?? [];
+  const exportBaseName = document?.name.replace(/\.(md|markdown)$/i, "") || undefined;
+
+  useEffect(() => { storeFlag(AI_THINKING_KEY, thinking); }, [thinking]);
+  useEffect(() => { storeFlag(AI_WEB_KEY, webEnabled); }, [webEnabled]);
   const provider = settings.providers.find((item) => item.id === settings.activeProviderId) ?? settings.providers[0];
   const floating = settings.aiFloating;
   const defaultWidth = 404;
@@ -407,7 +432,15 @@ export function AiPanel({
                   {message.images.map((image) => <img key={image.id} src={image.dataUrl} alt={image.name} title={`${image.name} · ${image.width}×${image.height}`} />)}
                 </div>
               )}
-              <div className="ai-message-content"><MarkdownPreview content={message.content} /></div>
+              <div className="ai-message-content">
+                <MarkdownPreview
+                  content={message.content}
+                  basePath={document?.path}
+                  enableBlockActions
+                  exportBaseName={exportBaseName}
+                  onNotify={onNotify}
+                />
+              </div>
               {message.role === "assistant" && (() => {
                 const timeline = message.timeline ?? [
                   ...(message.reasoning ? [{ id: `${message.id}-legacy-reasoning`, type: "reasoning" as const, text: message.reasoning }] : []),

@@ -58,6 +58,8 @@ export interface DocumentState {
 
 export type ViewMode = "edit" | "split" | "preview" | "reading";
 
+export type Notify = (message: string, type?: "success" | "error" | "info") => void;
+
 export interface LocalImageAsset {
   path: string;
   name: string;

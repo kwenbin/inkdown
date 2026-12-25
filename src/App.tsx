@@ -49,6 +49,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TableEditorDialog } from "./components/TableEditorDialog";
 import { Welcome } from "./components/Welcome";
 import { applyMarkdownCommand, insertImageMarkdown, insertMarkdownBlock, type MarkdownCommand } from "./formatting";
+import { normalizeDocumentName } from "./ai/agent";
 import type {
   AiEditProposal,
   AppSettings,
@@ -123,6 +124,8 @@ export default function App() {
   const [tableEditorOpen, setTableEditorOpen] = useState(false);
   const [imageEditorOpen, setImageEditorOpen] = useState(false);
   const [imageInitialAlt, setImageInitialAlt] = useState("");
+  const [renameState, setRenameState] = useState<{ id: string; target: "tab" | "header" } | null>(null);
+  const [renameValue, setRenameValue] = useState("");
   const [cursorLine, setCursorLine] = useState(1);
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const document = useMemo(
@@ -130,6 +133,8 @@ export default function App() {
     [activeDocumentId, documents],
   );
   const documentsRef = useRef<DocumentState[]>([]);
+  const renameStateRef = useRef<{ id: string; target: "tab" | "header" } | null>(null);
+  const renameValueRef = useRef("");
   const allowCloseRef = useRef(false);
   const editorViewRef = useRef<EditorView | null>(null);
   const editorWorkspaceRef = useRef<HTMLElement | null>(null);
@@ -152,6 +157,48 @@ export default function App() {
   const showToast = useCallback((message: string, type: ToastState["type"] = "info") => {
     setToast({ id: Date.now(), message, type });
   }, []);
+
+  const startRename = useCallback((item: DocumentState, target: "tab" | "header") => {
+    const state = { id: item.id, target };
+    renameStateRef.current = state;
+    renameValueRef.current = item.name;
+    setRenameState(state);
+    setRenameValue(item.name);
+  }, []);
+
+  const updateRenameValue = useCallback((value: string) => {
+    renameValueRef.current = value;
+    setRenameValue(value);
+  }, []);
+
+  const finishRename = useCallback((cancel: boolean) => {
+    const state = renameStateRef.current;
+    if (!state) return;
+    renameStateRef.current = null;
+    setRenameState(null);
+    if (cancel) return;
+    const target = documentsRef.current.find((item) => item.id === state.id);
+    if (!target) return;
+    const result = normalizeDocumentName(renameValueRef.current);
+    if ("error" in result) {
+      showToast(result.error, "error");
+      return;
+    }
+    if (result.name === target.name) return;
+    updateDocument(state.id, (current) => ({ ...current, name: result.name }));
+    showToast(target.path ? `文件名已改为“${result.name}”，保存后将重命名磁盘文件` : `文件名已改为“${result.name}”`, "success");
+  }, [showToast, updateDocument]);
+
+  const handleRenameKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finishRename(false);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      finishRename(true);
+    }
+  }, [finishRename]);
 
   useEffect(() => {
     let cancelled = false;
@@ -639,9 +686,9 @@ export default function App() {
     window.requestAnimationFrame(() => editorViewRef.current?.focus());
   }, []);
 
-  const confirmImageInsert = useCallback((alt: string, source: string) => {
+  const confirmImageInsert = useCallback((alt: string, source: string, width: number | null) => {
     const view = editorViewRef.current;
-    if (view) insertImageMarkdown(view, alt, source);
+    if (view) insertImageMarkdown(view, alt, source, width);
     setImageEditorOpen(false);
   }, []);
 
@@ -1008,11 +1055,32 @@ export default function App() {
                     const active = item.id === document.id;
                     return (
                       <div className={`document-tab ${active ? "active" : ""}`} key={item.id}>
-                        <button className="document-tab-select" onClick={() => selectDocument(item.id)} title={item.path ?? "尚未保存的新文档"}>
-                          <FileText size={13} />
-                          <span>{item.name}</span>
-                          {dirty && <i aria-label="未保存" />}
-                        </button>
+                        {renameState?.id === item.id && renameState.target === "tab" ? (
+                          <input
+                            className="document-tab-rename"
+                            value={renameValue}
+                            onChange={(event) => updateRenameValue(event.target.value)}
+                            onFocus={(event) => event.target.select()}
+                            onBlur={() => finishRename(false)}
+                            onKeyDown={handleRenameKeyDown}
+                            onClick={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            aria-label="重命名文档"
+                            autoFocus
+                            spellCheck={false}
+                          />
+                        ) : (
+                          <button
+                            className="document-tab-select"
+                            onClick={() => selectDocument(item.id)}
+                            onDoubleClick={(event) => { event.preventDefault(); startRename(item, "tab"); }}
+                            title={`${item.path ?? "尚未保存的新文档"} · 双击重命名`}
+                          >
+                            <FileText size={13} />
+                            <span>{item.name}</span>
+                            {dirty && <i aria-label="未保存" />}
+                          </button>
+                        )}
                         <button className="document-tab-close" onClick={() => void closeDocumentById(item.id)} title={dirty ? "关闭（有未保存修改）" : "关闭"} aria-label={`关闭 ${item.name}`}><X size={12} /></button>
                       </div>
                     );
@@ -1025,7 +1093,21 @@ export default function App() {
                   <span className="document-icon"><FileText size={20} /></span>
                   <div>
                     <div className="document-title-row">
-                      <h1>{document.name}</h1>
+                      {renameState?.id === document.id && renameState.target === "header" ? (
+                        <input
+                          className="document-title-input"
+                          value={renameValue}
+                          onChange={(event) => updateRenameValue(event.target.value)}
+                          onFocus={(event) => event.target.select()}
+                          onBlur={() => finishRename(false)}
+                          onKeyDown={handleRenameKeyDown}
+                          aria-label="重命名文档"
+                          autoFocus
+                          spellCheck={false}
+                        />
+                      ) : (
+                        <h1 onDoubleClick={() => startRename(document, "header")} title="双击重命名">{document.name}</h1>
+                      )}
                       <span className={`document-state ${isDirty ? "dirty" : ""}`}>
                         {isDirty ? "未保存" : document.path ? "已保存" : "草稿"}
                       </span>
@@ -1112,6 +1194,9 @@ export default function App() {
                         content={document.content}
                         basePath={document.path}
                         onInternalLinkClick={scrollToPreviewAnchor}
+                        enableBlockActions
+                        exportBaseName={document.name.replace(/\.(md|markdown)$/i, "")}
+                        onNotify={showToast}
                       />
                     </div>
                   </div>
@@ -1121,6 +1206,8 @@ export default function App() {
                     key={document.id}
                     content={document.content}
                     basePath={document.path}
+                    exportBaseName={document.name.replace(/\.(md|markdown)$/i, "")}
+                    onNotify={showToast}
                   />
                 )}
               </section>
@@ -1164,6 +1251,7 @@ export default function App() {
           onFloatingResize={(size) => updateSettings({ aiFloatingSize: size })}
           onApplyProposal={applyAiProposal}
           onInsertAnswer={insertAiAnswer}
+          onNotify={showToast}
         />
       </div>
 

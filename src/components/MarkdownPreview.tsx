@@ -3,7 +3,7 @@ import http from "highlight.js/lib/languages/http";
 import nginx from "highlight.js/lib/languages/nginx";
 import powershell from "highlight.js/lib/languages/powershell";
 import { common } from "lowlight";
-import { Children, isValidElement, memo, useEffect, useState, type ImgHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { Children, isValidElement, memo, useEffect, useRef, useState, type HTMLAttributes, type ImgHTMLAttributes, type ReactElement, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
@@ -16,7 +16,8 @@ import remarkMath from "remark-math";
 import "highlight.js/styles/github.css";
 import "katex/dist/katex.min.css";
 import { markdownSanitizeSchema, normalizeMarkdownMath, rehypeHeadingIds, remarkLocalImages } from "../markdown";
-import type { LocalImageAsset } from "../types";
+import type { LocalImageAsset, Notify } from "../types";
+import { BlockActions } from "./BlockActions";
 
 const highlightLanguages = {
   ...common,
@@ -101,6 +102,14 @@ interface MarkdownPreviewProps {
   variant?: "preview" | "reading";
   basePath?: string | null;
   onInternalLinkClick?: (anchorId: string) => void;
+  enableBlockActions?: boolean;
+  exportBaseName?: string;
+  onNotify?: Notify;
+}
+
+interface BlockActionsConfig {
+  baseName?: string;
+  onNotify?: Notify;
 }
 
 function normalizeLocalImageSource(source: string) {
@@ -157,12 +166,70 @@ function sourceLineAttributes(node: PositionedNode | undefined) {
   };
 }
 
+interface CodeBlockProps extends HTMLAttributes<HTMLPreElement> {
+  language: string;
+  sourceAttrs?: Record<string, number | undefined>;
+  blockActions?: BlockActionsConfig;
+}
+
+function CodeBlock({ language, sourceAttrs, blockActions, children, ...props }: CodeBlockProps) {
+  const figureRef = useRef<HTMLElement>(null);
+  return (
+    <figure className="code-block" data-code-language={language} ref={figureRef}>
+      <figcaption className="code-block-header">
+        <span className="code-block-dots" aria-hidden="true"><i /><i /><i /></span>
+        <span className="code-block-meta">
+          <span className="code-language-label" title={`代码语言：${language}`}>{language}</span>
+          {blockActions && (
+            <BlockActions
+              kind="code"
+              getElement={() => figureRef.current}
+              baseName={blockActions.baseName}
+              onNotify={blockActions.onNotify}
+            />
+          )}
+        </span>
+      </figcaption>
+      <pre {...props} {...sourceAttrs}>{children}</pre>
+    </figure>
+  );
+}
+
+interface TableBlockProps extends HTMLAttributes<HTMLTableElement> {
+  sourceAttrs?: Record<string, number | undefined>;
+  blockActions?: BlockActionsConfig;
+}
+
+function TableBlock({ sourceAttrs, blockActions, children, ...props }: TableBlockProps) {
+  const tableRef = useRef<HTMLTableElement>(null);
+  if (!blockActions) {
+    return <table ref={tableRef} {...props} {...sourceAttrs}>{children}</table>;
+  }
+  return (
+    <div className="table-block">
+      <div className="table-block-bar">
+        <BlockActions
+          kind="table"
+          getElement={() => tableRef.current}
+          baseName={blockActions.baseName}
+          onNotify={blockActions.onNotify}
+        />
+      </div>
+      <table ref={tableRef} {...props} {...sourceAttrs}>{children}</table>
+    </div>
+  );
+}
+
 export const MarkdownPreview = memo(function MarkdownPreview({
   content,
   variant = "preview",
   basePath,
   onInternalLinkClick,
+  enableBlockActions = false,
+  exportBaseName,
+  onNotify,
 }: MarkdownPreviewProps) {
+  const blockActions = enableBlockActions ? { baseName: exportBaseName, onNotify } : undefined;
   if (!content.trim()) {
     return (
       <div className="preview-empty">
@@ -201,16 +268,23 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           pre: ({ node, children, ...props }) => {
             const language = getCodeLanguage(children);
             return (
-              <figure className="code-block" data-code-language={language}>
-                <figcaption className="code-block-header">
-                  <span className="code-block-dots" aria-hidden="true"><i /><i /><i /></span>
-                  <span className="code-language-label" title={`代码语言：${language}`}>{language}</span>
-                </figcaption>
-                <pre {...props} {...sourceLineAttributes(node)}>{children}</pre>
-              </figure>
+              <CodeBlock
+                language={language}
+                sourceAttrs={sourceLineAttributes(node)}
+                blockActions={blockActions}
+                {...props}
+              >
+                {children}
+              </CodeBlock>
             );
           },
-          table: ({ node, ...props }) => <table {...props} {...sourceLineAttributes(node)} />,
+          table: ({ node, ...props }) => (
+            <TableBlock
+              {...props}
+              sourceAttrs={sourceLineAttributes(node)}
+              blockActions={blockActions}
+            />
+          ),
           hr: ({ node, ...props }) => <hr {...props} {...sourceLineAttributes(node)} />,
           a: ({ node, href, children, ...props }) => {
             if (!href) {

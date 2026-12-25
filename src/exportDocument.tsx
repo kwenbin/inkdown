@@ -119,6 +119,7 @@ body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; co
 .export-page { width: min(900px, calc(100% - 32px)); margin: 28px auto; background: #fff; border: 1px solid #e8e4dc; border-radius: 10px; box-shadow: 0 8px 30px rgba(34, 30, 25, 0.08); overflow: hidden; }
 .export-page .markdown-body { max-width: none; margin: 0; padding: 48px 54px 60px; background: #fff; }
 .export-page .markdown-body img { max-width: min(800px, 100%); height: auto; }
+.export-page .markdown-body img[width] { max-width: 100%; }
 @media (max-width: 640px) { .export-page { width: 100%; margin: 0; border: 0; border-radius: 0; } .export-page .markdown-body { padding: 28px 20px 42px; } }
 @media print { html, body { background: #fff; } .export-page { width: auto; margin: 0; border: 0; box-shadow: none; } }
 `;

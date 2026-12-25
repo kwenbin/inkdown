@@ -2,17 +2,20 @@ import { List } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { extractHeadings } from "../markdown";
 import { MarkdownPreview } from "./MarkdownPreview";
+import type { Notify } from "../types";
 
 interface ReadingViewProps {
   content: string;
   basePath?: string | null;
+  exportBaseName?: string;
+  onNotify?: Notify;
 }
 
 function findAnchor(container: HTMLElement, id: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
 }
 
-export function ReadingView({ content, basePath }: ReadingViewProps) {
+export function ReadingView({ content, basePath, exportBaseName, onNotify }: ReadingViewProps) {
   const headings = useMemo(() => extractHeadings(content), [content]);
   const [activeId, setActiveId] = useState<string | null>(headings[0]?.id ?? null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -95,6 +98,9 @@ export function ReadingView({ content, basePath }: ReadingViewProps) {
           variant="reading"
           basePath={basePath}
           onInternalLinkClick={jumpToAnchor}
+          enableBlockActions
+          exportBaseName={exportBaseName}
+          onNotify={onNotify}
         />
       </div>
     </div>

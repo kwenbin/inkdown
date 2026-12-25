@@ -8,9 +8,11 @@ import type { LocalImageAsset } from "../types";
 interface ImageInsertDialogProps {
   initialAlt?: string;
   documentPath: string | null;
-  onConfirm: (alt: string, source: string) => void;
+  onConfirm: (alt: string, source: string, width: number | null) => void;
   onClose: () => void;
 }
+
+const WIDTH_OPTIONS = [200, 500, 800, 1000] as const;
 
 const IMAGE_FILTERS = [
   { name: "图片", extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif"] },
@@ -35,6 +37,7 @@ export function toMarkdownImagePath(selectedPath: string, documentPath: string |
 export function ImageInsertDialog({ initialAlt = "", documentPath, onConfirm, onClose }: ImageInsertDialogProps) {
   const [alt, setAlt] = useState(initialAlt.replace(/\s+/g, " ").trim());
   const [source, setSource] = useState("");
+  const [width, setWidth] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState("");
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
@@ -123,7 +126,7 @@ export function ImageInsertDialog({ initialAlt = "", documentPath, onConfirm, on
       setError("请填写图片地址，或选择一个本地图片文件。");
       return;
     }
-    onConfirm(alt.trim(), value);
+    onConfirm(alt.trim(), value, width);
   };
 
   const handleEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -189,7 +192,32 @@ export function ImageInsertDialog({ initialAlt = "", documentPath, onConfirm, on
               {picking ? <LoaderCircle className="spin" size={14} /> : <FolderOpen size={14} />}
               {picking ? "正在打开…" : "选择本地图片…"}
             </button>
-            <span>选中的图片会自动填入地址；位于当前文档文件夹内时使用相对路径。</span>
+            <span>选中的图片会自动填入地址；位于当前文档文件夹内时使用相对路径。选择固定宽度后会以 HTML 图片语法插入。</span>
+          </div>
+
+          <div className="image-width-row">
+            <span>显示宽度<small>高度按比例自适应</small></span>
+            <div className="image-width-options" role="group" aria-label="图片显示宽度">
+              <button
+                type="button"
+                className={width === null ? "active" : ""}
+                onClick={() => setWidth(null)}
+                title="按图片原始比例自适应，最大宽度 800px"
+              >
+                自适应
+              </button>
+              {WIDTH_OPTIONS.map((option) => (
+                <button
+                  type="button"
+                  key={option}
+                  className={width === option ? "active" : ""}
+                  onClick={() => setWidth(option)}
+                  title={`显示宽度 ${option}px，高度按比例自适应`}
+                >
+                  {option}px
+                </button>
+              ))}
+            </div>
           </div>
 
           {(previewLoading || previewSrc || previewError) && (
@@ -200,6 +228,7 @@ export function ImageInsertDialog({ initialAlt = "", documentPath, onConfirm, on
                 <img
                   src={previewSrc}
                   alt={alt || "图片预览"}
+                  style={width ? { width: `${Math.min(width, 320)}px`, maxWidth: "100%" } : undefined}
                   onError={() => {
                     if (/^(https?:)/i.test(source.trim())) {
                       setPreviewSrc(null);
@@ -215,7 +244,7 @@ export function ImageInsertDialog({ initialAlt = "", documentPath, onConfirm, on
 
           <div className="image-insert-markdown">
             <span>将插入</span>
-            <code>{buildImageMarkdown(alt, source.trim() || "图片地址")}</code>
+            <code>{buildImageMarkdown(alt, source.trim() || "图片地址", width)}</code>
           </div>
 
           {error && <div className="image-insert-error"><AlertTriangle size={13} /><span>{error}</span></div>}

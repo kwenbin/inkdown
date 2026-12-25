@@ -1,7 +1,7 @@
 {
   "name": "inkdown-editor",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -24,16 +24,21 @@
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "@uiw/react-codemirror": "^4.23.13",
     "highlight.js": "^11.11.1",
+    "html-to-image": "^1.11.13",
+    "katex": "^0.19.1",
     "lowlight": "^3.3.0",
     "lucide-react": "^0.468.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
     "react-markdown": "^10.1.0",
+    "read-excel-file": "^5.8.8",
     "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
     "rehype-raw": "^7.0.0",
     "rehype-sanitize": "^6.0.0",
     "remark-breaks": "^4.0.0",
-    "remark-gfm": "^4.0.1"
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.8.0",
@@ -42,5 +47,8 @@
     "@vitejs/plugin-react": "^5.0.3",
     "typescript": "~5.9.3",
     "vite": "^7.1.7"
+  },
+  "overrides": {
+    "katex": "^0.19.1"
   }
 }

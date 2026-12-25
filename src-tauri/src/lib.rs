@@ -131,6 +131,118 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| "未命名.md".into())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalImageAsset {
+    path: String,
+    name: String,
+    mime: String,
+    data_url: String,
+    bytes: u64,
+}
+
+#[tauri::command]
+fn read_local_image(image_path: String, base_path: Option<String>) -> Result<LocalImageAsset, String> {
+    use base64::Engine;
+    let raw = image_path.trim();
+    if raw.is_empty() {
+        return Err("图片路径为空。".into());
+    }
+    let candidate = PathBuf::from(raw);
+    let file_path = if candidate.is_absolute() {
+        candidate
+    } else {
+        let parent = base_path
+            .as_deref()
+            .and_then(|value| Path::new(value).parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        parent.join(candidate)
+    };
+    let extension = file_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        _ => return Err("仅支持 png、jpg、jpeg、gif、webp、bmp、svg、ico、avif 图片。".into()),
+    };
+    if !file_path.is_file() {
+        return Err(format!("找不到图片：{}", file_path.to_string_lossy()));
+    }
+    let metadata = fs::metadata(&file_path).map_err(|error| format!("无法读取图片信息：{error}"))?;
+    if metadata.len() > 30 * 1024 * 1024 {
+        return Err("图片超过 30 MB，已取消加载。".into());
+    }
+    let bytes = fs::read(&file_path).map_err(|error| format!("无法读取图片：{error}"))?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let data_url = format!("data:{mime};base64,{encoded}");
+    Ok(LocalImageAsset {
+        path: file_path.to_string_lossy().into_owned(),
+        name: file_name(&file_path),
+        mime: mime.into(),
+        data_url,
+        bytes: metadata.len(),
+    })
+}
+
+#[tauri::command]
+fn write_export_html(path: String, content: String) -> Result<FileMetadata, String> {
+    let file_path = PathBuf::from(&path);
+    let is_html = file_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.eq_ignore_ascii_case("html") || value.eq_ignore_ascii_case("htm"))
+        .unwrap_or(false);
+    if !is_html || file_path.file_name().is_none() {
+        return Err("请选择有效的 .html 文件名。".into());
+    }
+    if let Some(parent) = file_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|error| format!("无法创建目标文件夹：{error}"))?;
+        }
+    }
+    fs::write(&file_path, content.as_bytes()).map_err(|error| format!("保存 HTML 失败：{error}"))?;
+    let metadata = fs::metadata(&file_path).map_err(|error| format!("无法读取导出结果：{error}"))?;
+    Ok(FileMetadata { path, name: file_name(&file_path), size: metadata.len(), modified: modified_timestamp(&metadata) })
+}
+
+#[tauri::command]
+fn write_export_png(path: String, png_base64: String) -> Result<FileMetadata, String> {
+    use base64::Engine;
+    let file_path = PathBuf::from(&path);
+    let is_png = file_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.eq_ignore_ascii_case("png"))
+        .unwrap_or(false);
+    if !is_png || file_path.file_name().is_none() {
+        return Err("请选择有效的 .png 文件名。".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png_base64.trim())
+        .map_err(|_| "导出的图片数据无效。".to_string())?;
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Err("导出的长图不是有效的 PNG 文件。".into());
+    }
+    if let Some(parent) = file_path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent).map_err(|error| format!("无法创建目标文件夹：{error}"))?;
+        }
+    }
+    fs::write(&file_path, &bytes).map_err(|error| format!("保存长图失败：{error}"))?;
+    let metadata = fs::metadata(&file_path).map_err(|error| format!("无法读取导出结果：{error}"))?;
+    Ok(FileMetadata { path, name: file_name(&file_path), size: metadata.len(), modified: modified_timestamp(&metadata) })
+}
+
 #[tauri::command]
 fn remove_replaced_markdown_file(old_path: String, new_path: String) -> Result<(), String> {
     let old_file = PathBuf::from(&old_path);
@@ -505,6 +617,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_markdown_file,
             write_markdown_file,
+            read_local_image,
+            write_export_html,
+            write_export_png,
             export_webview_pdf,
             list_markdown_files,
             load_workspace_state,

@@ -3,6 +3,7 @@ import type {
   AiChatMessage,
   AiCompletion,
   AiEditProposal,
+  AiImageAttachment,
   AiStreamEvent,
   AiTimelineItem,
   AiToolCall,
@@ -23,8 +24,10 @@ const SYSTEM_PROMPT = `你是 Inkdown 桌面 Markdown 编辑器中的智能协�
 6. 可通过 list_workspace_files 和 read_workspace_file 读取用户已经打开的工作区；禁止读取列表之外的文件。
 7. 用户要求修改文件名/标题时调用 rename_document，只修改文件名，不改正文；文件名变化同样需要用户应用并保存才写入磁盘。
 8. 只有联网开关开启时才有 web_search / web_fetch。实时信息先用 web_search，摘要不足时再用 web_fetch 读取原文；引用时可标注来源链接。
-9. 回答简洁、中文优先，保留用户原有 Markdown 风格与缩进。
-10. 用户要求“增删改”时，应实际调用相应编辑工具，而不只是提供示例。`;
+9. 数学公式规则：行内公式严格写成 $...$（定界符内侧不留空格，如 $E=mc^2$）；块级公式写成独立的 $$...$$ 段落，例如单独一行 $$\\sum_{i=1}^{n} a_i$$。公式内使用标准 LaTeX。普通文本里的美元金额不要使用裸 $ 包裹，写成 ¥、人民币或转义 \\$（如 \\$5）；反引号代码块内不解析公式，也不写成代码块。
+10. 回答简洁、中文优先，保留用户原有 Markdown 风格与缩进。
+11. 用户可能附上图片，请直接结合图片内容回答；看不清时说明，不要编造。
+12. 用户要求“增删改”时，应实际调用相应编辑工具，而不只是提供示例。`;
 
 const objectSchema = (properties: Record<string, unknown>, required: string[] = Object.keys(properties)) => ({
   type: "object", properties, required, additionalProperties: false,
@@ -80,6 +83,7 @@ interface AgentDocument {
 
 interface RunAgentOptions {
   input: string;
+  images?: AiImageAttachment[];
   document: AgentDocument;
   history: AiChatMessage[];
   workspaces: Workspace[];
@@ -127,9 +131,13 @@ async function streamCompletion(
   return completion;
 }
 
+type ApiContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 type ApiMessage = {
   role: string;
-  content: string;
+  content: string | ApiContentPart[];
   tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }>;
   tool_call_id?: string;
 };
@@ -329,12 +337,24 @@ export function proposalPreview(proposal: AiEditProposal) {
 }
 
 export async function runDocumentAgent(options: RunAgentOptions): Promise<AgentResult> {
-  const { input, document, history, workspaces, thinking, webEnabled, onStatus, onTool, onTimeline, onRound, onDelta, onReasoning } = options;
+  const { input, images = [], document, history, workspaces, thinking, webEnabled, onStatus, onTool, onTimeline, onRound, onDelta, onReasoning } = options;
   const draft = new WorkingDocument(document.content, document.name);
+  const promptText = `${input}\n\n〔当前文档：${document.name}；路径：${document.path ?? "尚未保存"}；请通过工具读取内容。〕\n〔发送时间：${formatLocalTime(new Date())}〕`;
+  const userContent: string | ApiContentPart[] = images.length > 0
+    ? [
+      { type: "text", text: promptText },
+      ...images.map((image) => ({ type: "image_url" as const, image_url: { url: image.dataUrl } })),
+    ]
+    : promptText;
   const messages: ApiMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
-    ...history.filter((message) => message.content.trim()).slice(-10).map((message) => ({ role: message.role, content: message.content })),
-    { role: "user", content: `${input}\n\n〔当前文档：${document.name}；路径：${document.path ?? "尚未保存"}；请通过工具读取内容。〕\n〔发送时间：${formatLocalTime(new Date())}〕` },
+    ...history.filter((message) => message.content.trim()).slice(-10).map((message) => ({
+      role: message.role,
+      content: message.role === "user" && message.images?.length
+        ? `${message.content}\n\n〔该条历史消息附带了 ${message.images.length} 张图片，历史中不重复上传〕`
+        : message.content,
+    })),
+    { role: "user", content: userContent },
   ];
   const events: AiToolEvent[] = [];
   const timeline: AiTimelineItem[] = [];

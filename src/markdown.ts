@@ -27,8 +27,152 @@ export const markdownSanitizeSchema = {
     h4: [...(defaultSchema.attributes?.h4 ?? []), "id"],
     h5: [...(defaultSchema.attributes?.h5 ?? []), "id"],
     h6: [...(defaultSchema.attributes?.h6 ?? []), "id"],
+    code: [["className", /^language-./, "math-inline", "math-display"]],
+  },
+  protocols: {
+    ...defaultSchema.protocols,
+    src: [...(defaultSchema.protocols?.src ?? []), "ink-local-image", "file"],
   },
 };
+
+interface MarkdownNode {
+  type?: string;
+  url?: string;
+  children?: MarkdownNode[];
+}
+
+/**
+ * Moves local image paths behind an explicit, sanitizer-approved protocol so
+ * Windows drive letters are not mistaken for unsafe URL schemes.
+ */
+export function remarkLocalImages() {
+  return (tree: MarkdownNode) => {
+    const visit = (node: MarkdownNode) => {
+      if (node.type === "image" && typeof node.url === "string" && node.url
+        && !/^(https?:|data:|blob:|ink-local-image:)/i.test(node.url)) {
+        node.url = `ink-local-image:${encodeURIComponent(node.url)}`;
+      }
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(tree);
+  };
+}
+
+function findClosingSingleDollar(line: string, from: number): number {
+  for (let index = from; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === "\\") { index += 1; continue; }
+    if (char !== "$") continue;
+    if (line[index + 1] === "$") { index += 1; continue; }
+    return index;
+  }
+  return -1;
+}
+
+function normalizeInlineMath(line: string): string {
+  let output = "";
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index];
+    if (char === "\\" && index + 1 < line.length) {
+      output += char + line[index + 1];
+      index += 2;
+      continue;
+    }
+    if (char === "`") {
+      let run = 1;
+      while (line[index + run] === "`") run += 1;
+      const marker = "`".repeat(run);
+      const close = line.indexOf(marker, index + run);
+      if (close >= 0) {
+        output += line.slice(index, close + run);
+        index = close + run;
+        continue;
+      }
+      output += marker;
+      index += run;
+      continue;
+    }
+    if (char === "$" && line[index + 1] === "$") {
+      const close = line.indexOf("$$", index + 2);
+      if (close >= 0) {
+        output += line.slice(index, close + 2);
+        index = close + 2;
+        continue;
+      }
+      output += "$$";
+      index += 2;
+      continue;
+    }
+    if (char === "$") {
+      const next = line[index + 1];
+      const openerValid = next !== undefined && !/\s/.test(next) && next !== "$";
+      const close = openerValid ? findClosingSingleDollar(line, index + 1) : -1;
+      const closerValid = close > index + 1
+        && !/\s/.test(line[close - 1])
+        && !/\d/.test(line[close + 1] ?? "");
+      if (openerValid && closerValid) {
+        output += line.slice(index, close + 1);
+        index = close + 1;
+        continue;
+      }
+      // A bare dollar that does not form a strict inline formula is literal currency/text.
+      output += "\\$";
+      index += 1;
+      continue;
+    }
+    output += char;
+    index += 1;
+  }
+  return output;
+}
+
+/**
+ * Math syntax rule normalizer:
+ * - `$...$` only forms inline math when neither edge is whitespace and the closer is not followed by a digit;
+ * - `$$...$$` is always block/inline-display math and is left untouched;
+ * - code fences and inline code are never modified;
+ * - ambiguous lone or currency dollars are escaped so `$5 到 $10` stays literal text;
+ * - `\$` always means a literal dollar sign.
+ */
+export function normalizeMarkdownMath(content: string): string {
+  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const output: string[] = [];
+  let fence: { char: string; length: number } | null = null;
+  let blockMath = false;
+  for (const line of lines) {
+    if (fence) {
+      output.push(line);
+      const match = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (match && match[1][0] === fence.char && match[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (blockMath) {
+      output.push(line);
+      if (line.includes("$$")) blockMath = false;
+      continue;
+    }
+    const fenceStart = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+    if (fenceStart) {
+      fence = { char: fenceStart[1][0], length: fenceStart[1].length };
+      output.push(line);
+      continue;
+    }
+    const trimmed = line.trim();
+    if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
+      // Normalize a standalone single-line `$$...$$` into a true display-math block.
+      output.push("$$", trimmed.slice(2, -2), "$$");
+      continue;
+    }
+    if (trimmed.startsWith("$$") && line.indexOf("$$", line.indexOf("$$") + 2) < 0) {
+      blockMath = true;
+      output.push(line);
+      continue;
+    }
+    output.push(normalizeInlineMath(line));
+  }
+  return output.join("\n");
+}
 
 function stripInlineMarkdown(value: string): string {
   return value

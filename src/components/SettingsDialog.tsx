@@ -111,7 +111,16 @@ export function SettingsDialog({ settings, onSave, onClose }: SettingsDialogProp
             </div>
             <div className="settings-preview-sample" style={{ "--user-font-scale": String(draft.fontScale / 100) } as CSSProperties}>
               <span className="settings-preview-label">实时预览 · {draft.fontScale}%</span>
-              <MarkdownPreview content={"### 预览示例\n支持 **加粗**、*中文斜体* 与 `行内代码`。\n\n- [x] 拖动滑块，文字大小实时变化\n> 引用与列表会一起缩放。"} variant="preview" />
+              <MarkdownPreview content={"### 预览示例\n支持 **加粗**、*中文斜体*、`行内代码` 与行内公式 $E=mc^2$。\n\n$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$\n\n- [x] 拖动滑块，文字与公式实时变化\n> 引用与列表会一起缩放。"} variant="preview" />
+            </div>
+            <div className="settings-formula-rules">
+              <strong>公式与美元符号规则</strong>
+              <ul>
+                <li>行内公式：<code>$...$</code>，定界符内侧不留空格，例如 <code>$E=mc^2$</code>。</li>
+                <li>块级公式：<code>$$...$$</code> 单独成段，可写在一行或跨多行。</li>
+                <li>普通美元金额不要用裸 <code>$</code> 包裹，请写 ¥、人民币，或转义为 <code>\$5</code>。</li>
+                <li>代码块和行内代码中的 <code>$</code> 不解析为公式；AI 写作规则中已同步约束。</li>
+              </ul>
             </div>
           </section>
           <section className="settings-section settings-grid-section">

@@ -1,5 +1,5 @@
-import { AlertTriangle, Plus, Table2, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { AlertTriangle, LoaderCircle, Plus, Table2, Trash2, Upload, X } from "lucide-react";
+import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 
 interface TableEditorDialogProps {
   onConfirm: (markdown: string) => void;
@@ -13,8 +13,72 @@ interface PendingRemoval {
 
 const INITIAL_ROWS = 3;
 const INITIAL_COLUMNS = 3;
-const MAX_ROWS = 40;
-const MAX_COLUMNS = 10;
+const MAX_ROWS = 200;
+const MAX_COLUMNS = 20;
+
+function detectDelimiter(text: string) {
+  const firstLine = text.split(/\r?\n/).find((line) => line.trim()) ?? "";
+  let comma = 0;
+  let tab = 0;
+  let semicolon = 0;
+  let quoted = false;
+  for (const char of firstLine) {
+    if (char === '"') quoted = !quoted;
+    else if (!quoted && char === ",") comma += 1;
+    else if (!quoted && char === "\t") tab += 1;
+    else if (!quoted && char === ";") semicolon += 1;
+  }
+  if (tab > comma && tab >= semicolon) return "\t";
+  if (semicolon > comma) return ";";
+  return ",";
+}
+
+function parseCsv(text: string): string[][] {
+  const clean = text.replace(/^\uFEFF/, "");
+  const delimiter = detectDelimiter(clean);
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < clean.length; index += 1) {
+    const char = clean[index];
+    if (quoted) {
+      if (char === '"' && clean[index + 1] === '"') { cell += '"'; index += 1; }
+      else if (char === '"') quoted = false;
+      else cell += char;
+    } else if (char === '"' && cell.length === 0) {
+      quoted = true;
+    } else if (char === delimiter) {
+      row.push(cell); cell = "";
+    } else if (char === "\n") {
+      row.push(cell.replace(/\r$/, "")); cell = "";
+      rows.push(row); row = [];
+    } else {
+      cell += char;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) { row.push(cell.replace(/\r$/, "")); rows.push(row); }
+  return rows;
+}
+
+function normalizeImportedGrid(input: unknown[][]): { grid: string[][]; warnings: string[] } {
+  const warnings: string[] = [];
+  let rows = input
+    .map((row) => (Array.isArray(row) ? row : []).map((cell) => {
+      if (cell === null || cell === undefined) return "";
+      if (cell instanceof Date) return cell.toLocaleDateString("zh-CN");
+      return String(cell).replace(/\r?\n/g, " ");
+    }))
+    .filter((row) => row.some((cell) => cell.trim() !== ""));
+  while (rows.length > 0 && rows[rows.length - 1].every((cell) => cell.trim() === "")) rows.pop();
+  let columns = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (rows.length === 0 || columns === 0) throw new Error("文件中没有可导入的表格内容。");
+  if (rows.length > MAX_ROWS) { warnings.push(`行数超过 ${MAX_ROWS}，已截断`); rows = rows.slice(0, MAX_ROWS); }
+  if (columns > MAX_COLUMNS) { warnings.push(`列数超过 ${MAX_COLUMNS}，已截断`); columns = MAX_COLUMNS; }
+  const grid = rows.map((row) => Array.from({ length: columns }, (_, index) => row[index] ?? ""));
+  if (grid.length === 1) grid.push(Array.from({ length: columns }, () => ""));
+  return { grid, warnings };
+}
 
 function createEmptyGrid(rows: number, columns: number): string[][] {
   return Array.from({ length: rows }, () => Array.from({ length: columns }, () => ""));
@@ -39,6 +103,11 @@ function serializeTable(grid: string[][]): string {
 export function TableEditorDialog({ onConfirm, onClose }: TableEditorDialogProps) {
   const [grid, setGrid] = useState<string[][]>(() => createEmptyGrid(INITIAL_ROWS, INITIAL_COLUMNS));
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
+  const [pendingImport, setPendingImport] = useState<string[][] | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
+  const [importError, setImportError] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const rows = grid.length;
   const columns = grid[0]?.length ?? 0;
@@ -55,13 +124,64 @@ export function TableEditorDialog({ onConfirm, onClose }: TableEditorDialogProps
       event.stopPropagation();
       if (pendingRemoval) {
         setPendingRemoval(null);
+      } else if (pendingImport) {
+        setPendingImport(null);
       } else {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [onClose, pendingRemoval]);
+  }, [onClose, pendingImport, pendingRemoval]);
+
+  const applyImportedGrid = (next: string[][]) => {
+    setGrid(next);
+    setPendingImport(null);
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setImporting(true); setImportError(false); setImportMessage("");
+    try {
+      let raw: unknown[][];
+      if (/\.csv$/i.test(file.name)) {
+        const buffer = await file.arrayBuffer();
+        let text = new TextDecoder("utf-8").decode(buffer);
+        if (text.includes("\uFFFD")) {
+          try { text = new TextDecoder("gb18030").decode(buffer); } catch { /* keep UTF-8 decoding */ }
+        }
+        raw = parseCsv(text);
+      } else if (/\.xlsx$/i.test(file.name)) {
+        const { default: readXlsxFile, readSheetNames } = await import("read-excel-file");
+        const sheets = await readSheetNames(file);
+        if (!sheets.length) throw new Error("Excel 文件中没有工作表。");
+        raw = await readXlsxFile(file, { sheet: sheets[0] });
+      } else {
+        throw new Error("仅支持导入 .csv 或 .xlsx 文件。");
+      }
+      const { grid: parsed, warnings } = normalizeImportedGrid(raw);
+      const hasExistingData = grid.some((row) => row.some((cell) => cell.trim() !== ""));
+      if (hasExistingData) {
+        setPendingImport(parsed);
+      } else {
+        setGrid(parsed);
+        setImportMessage(`已导入 ${file.name}：${parsed.length} 行 × ${parsed[0].length} 列${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      }
+    } catch (error) {
+      setImportError(true);
+      setImportMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setImporting(false);
+    }
+  };
+  const confirmImport = () => {
+    if (!pendingImport) return;
+    const importedName = pendingImport.length;
+    applyImportedGrid(pendingImport);
+    setImportMessage(`已导入表格：${importedName} 行 × ${pendingImport[0]?.length ?? 0} 列`);
+  };
 
   const updateCell = (rowIndex: number, columnIndex: number, value: string) => {
     setGrid((current) =>
@@ -165,6 +285,10 @@ export function TableEditorDialog({ onConfirm, onClose }: TableEditorDialogProps
           <span className="table-dimension">{rows} 行 × {columns} 列</span>
           <span className="table-tools-hint">第一行为表头，可用 Tab 切换单元格，回车跳到下一格</span>
           <div className="table-add-actions">
+            <input ref={importInputRef} type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden onChange={(event) => void handleImportFile(event)} />
+            <button className="table-import-button" onClick={() => importInputRef.current?.click()} disabled={importing} title="从 CSV 或 Excel (.xlsx) 文件导入表格">
+              {importing ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />} {importing ? "解析中…" : "导入 CSV / Excel"}
+            </button>
             <button onClick={addRow} disabled={rows >= MAX_ROWS} title="在末尾添加一行">
               <Plus size={14} /> 添加行
             </button>
@@ -173,6 +297,13 @@ export function TableEditorDialog({ onConfirm, onClose }: TableEditorDialogProps
             </button>
           </div>
         </div>
+        {importMessage && (
+          <div className={`table-import-status ${importError ? "error" : ""}`} role="status">
+            {importError ? <AlertTriangle size={13} /> : <Table2 size={13} />}
+            <span>{importMessage}</span>
+            <button onClick={() => { setImportMessage(""); setImportError(false); }} aria-label="关闭导入提示"><X size={12} /></button>
+          </div>
+        )}
 
         <div className="table-grid-scroll">
           <table className="table-visual-editor">
@@ -261,6 +392,21 @@ export function TableEditorDialog({ onConfirm, onClose }: TableEditorDialogProps
           </div>
         </footer>
 
+        {pendingImport && (
+          <div className="table-confirm-backdrop" role="presentation">
+            <div className="table-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="table-import-confirm-title">
+              <span className="table-confirm-icon"><Upload size={20} /></span>
+              <div>
+                <h3 id="table-import-confirm-title">替换当前表格内容？</h3>
+                <p>当前表格已经填写了内容。导入的 {pendingImport.length} 行 × {pendingImport[0]?.length ?? 0} 列数据会覆盖现有内容，此操作无法恢复。</p>
+                <div className="table-confirm-actions">
+                  <button onClick={() => setPendingImport(null)}>取消</button>
+                  <button className="table-confirm-button" onClick={confirmImport}><Upload size={14} />确认替换</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         {pendingRemoval && (
           <div className="table-confirm-backdrop" role="presentation">
             <div

@@ -5,13 +5,14 @@ import { MarkdownPreview } from "./MarkdownPreview";
 
 interface ReadingViewProps {
   content: string;
+  basePath?: string | null;
 }
 
 function findAnchor(container: HTMLElement, id: string): HTMLElement | null {
   return container.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
 }
 
-export function ReadingView({ content }: ReadingViewProps) {
+export function ReadingView({ content, basePath }: ReadingViewProps) {
   const headings = useMemo(() => extractHeadings(content), [content]);
   const [activeId, setActiveId] = useState<string | null>(headings[0]?.id ?? null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -92,6 +93,7 @@ export function ReadingView({ content }: ReadingViewProps) {
         <MarkdownPreview
           content={content}
           variant="reading"
+          basePath={basePath}
           onInternalLinkClick={jumpToAnchor}
         />
       </div>

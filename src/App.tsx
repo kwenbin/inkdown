@@ -7,10 +7,12 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Code2,
   Columns2,
   Eye,
+  FileCode2,
   FileDown,
   FilePlus2,
   FileText,
@@ -19,6 +21,7 @@ import {
   FolderOpen,
   HardDrive,
   History,
+  Image as ImageIcon,
   Info,
   Keyboard,
   LoaderCircle,
@@ -107,10 +110,12 @@ export default function App() {
     return saved >= 0.25 && saved <= 0.75 ? saved : 0.5;
   });
   const [splitDragging, setSplitDragging] = useState(false);
-  const [busy, setBusy] = useState<"open" | "save" | "folder" | "pdf" | null>(null);
+  const [busy, setBusy] = useState<"open" | "save" | "folder" | "pdf" | "html" | "image" | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsHydrated, setSettingsHydrated] = useState(false);
@@ -172,6 +177,15 @@ export default function App() {
     const timer = window.setTimeout(() => setToast(null), toast.type === "error" ? 6000 : 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const closeMenu = (event: MouseEvent) => {
+      if (!exportMenuRef.current?.contains(event.target as Node)) setExportMenuOpen(false);
+    };
+    window.addEventListener("mousedown", closeMenu);
+    return () => window.removeEventListener("mousedown", closeMenu);
+  }, [exportMenuOpen]);
 
   useEffect(() => {
     const appWindow = getCurrentWindow();
@@ -511,7 +525,7 @@ export default function App() {
     let targetPath: string;
     try {
       const selected = await save({
-        title: "保存预览为 PDF",
+        title: "导出为 PDF",
         defaultPath: `${baseName}.pdf`,
         filters: [{ name: "PDF 文档", extensions: ["pdf"] }],
       });
@@ -526,17 +540,76 @@ export default function App() {
     let cleanupPrintDocument: (() => void) | null = null;
     try {
       const { mountPrintDocument } = await import("./pdfPrint");
-      cleanupPrintDocument = await mountPrintDocument(document.content);
+      cleanupPrintDocument = await mountPrintDocument(document.content, document.path);
       const metadata = await invoke<FileMetadata>("export_webview_pdf", {
         path: targetPath,
       });
       cleanupPrintDocument();
       cleanupPrintDocument = null;
-      showToast(`预览已保存为文本与矢量 PDF：${metadata.name}`, "success");
+      showToast(`已导出文本与矢量 PDF：${metadata.name}`, "success");
     } catch (error) {
-      showToast(`保存 PDF 失败：${errorMessage(error)}`, "error");
+      showToast(`导出 PDF 失败：${errorMessage(error)}`, "error");
     } finally {
       cleanupPrintDocument?.();
+      setBusy(null);
+    }
+  }, [busy, document, showToast]);
+
+  const exportDocumentHtml = useCallback(async () => {
+    if (!document || busy) return;
+    const baseName = document.name.replace(/\.(md|markdown)$/i, "") || "未命名";
+    let targetPath: string;
+    try {
+      const selected = await save({
+        title: "导出为独立 HTML",
+        defaultPath: `${baseName}.html`,
+        filters: [{ name: "HTML 网页", extensions: ["html", "htm"] }],
+      });
+      if (typeof selected !== "string" || !selected) return;
+      targetPath = /\.(html?)$/i.test(selected) ? selected : `${selected}.html`;
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+      return;
+    }
+    setBusy("html");
+    try {
+      const { generateStandaloneHtml } = await import("./exportDocument");
+      const html = await generateStandaloneHtml(document.name, document.content, document.path);
+      const metadata = await invoke<FileMetadata>("write_export_html", { path: targetPath, content: html });
+      showToast(`已导出独立 HTML（图片已内嵌）：${metadata.name}`, "success");
+    } catch (error) {
+      showToast(`导出 HTML 失败：${errorMessage(error)}`, "error");
+    } finally {
+      setBusy(null);
+    }
+  }, [busy, document, showToast]);
+
+  const exportDocumentImage = useCallback(async () => {
+    if (!document || busy) return;
+    const baseName = document.name.replace(/\.(md|markdown)$/i, "") || "未命名";
+    let targetPath: string;
+    try {
+      const selected = await save({
+        title: "导出为长图 PNG",
+        defaultPath: `${baseName}.png`,
+        filters: [{ name: "PNG 图片", extensions: ["png"] }],
+      });
+      if (typeof selected !== "string" || !selected) return;
+      targetPath = /\.png$/i.test(selected) ? selected : `${selected}.png`;
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+      return;
+    }
+    setBusy("image");
+    try {
+      const { generateLongImage } = await import("./exportDocument");
+      const image = await generateLongImage(document.content, document.path);
+      const pngBase64 = image.dataUrl.replace(/^data:image\/png;base64,/, "");
+      const metadata = await invoke<FileMetadata>("write_export_png", { path: targetPath, pngBase64 });
+      showToast(`已导出长图 PNG：${metadata.name}`, "success");
+    } catch (error) {
+      showToast(`导出长图失败：${errorMessage(error)}`, "error");
+    } finally {
       setBusy(null);
     }
   }, [busy, document, showToast]);
@@ -768,7 +841,7 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setShortcutsOpen(false); setSettingsOpen(false); setHistoryOpen(false);
+        setShortcutsOpen(false); setSettingsOpen(false); setHistoryOpen(false); setExportMenuOpen(false);
       }
       if (tableEditorOpen) return;
       if (!event.ctrlKey || event.altKey) return;
@@ -841,10 +914,29 @@ export default function App() {
             </button>
           </div>
           <div className="topbar-actions topbar-right">
-            <button className="toolbar-button pdf-button" onClick={() => void saveDocumentAsPdf()} disabled={!document || busy !== null} title="将当前预览保存为 PDF 文件">
-              {busy === "pdf" ? <LoaderCircle className="spin" size={16} /> : <FileDown size={16} />}
-              <span>{busy === "pdf" ? "生成 PDF…" : "保存 PDF"}</span>
-            </button>
+            <div className="export-menu" ref={exportMenuRef}>
+              <button className="toolbar-button export-button" onClick={() => setExportMenuOpen((value) => !value)} disabled={!document || busy !== null} title="导出当前预览为 PDF、HTML 或长图" aria-haspopup="menu" aria-expanded={exportMenuOpen}>
+                {busy === "pdf" || busy === "html" || busy === "image" ? <LoaderCircle className="spin" size={16} /> : <FileDown size={16} />}
+                <span>{busy === "pdf" ? "导出 PDF…" : busy === "html" ? "导出 HTML…" : busy === "image" ? "生成长图…" : "导出"}</span>
+                <ChevronDown className="export-chevron" size={13} />
+              </button>
+              {exportMenuOpen && document && (
+                <div className="export-dropdown" role="menu" aria-label="导出格式">
+                  <button role="menuitem" onClick={() => { setExportMenuOpen(false); void saveDocumentAsPdf(); }}>
+                    <span className="export-option-icon"><FileText size={16} /></span>
+                    <span><strong>PDF 文档</strong><small>可选文本与矢量，适合打印</small></span>
+                  </button>
+                  <button role="menuitem" onClick={() => { setExportMenuOpen(false); void exportDocumentHtml(); }}>
+                    <span className="export-option-icon html"><FileCode2 size={16} /></span>
+                    <span><strong>HTML 网页</strong><small>单文件离线打开，图片内嵌</small></span>
+                  </button>
+                  <button role="menuitem" onClick={() => { setExportMenuOpen(false); void exportDocumentImage(); }}>
+                    <span className="export-option-icon image"><ImageIcon size={16} /></span>
+                    <span><strong>图片（长图 PNG）</strong><small>整篇预览合成为一张长图</small></span>
+                  </button>
+                </div>
+              )}
+            </div>
             {!document && (
               <button className={`toolbar-button ai-toggle ${settings.aiPanelOpen ? "active" : ""}`} onClick={() => updateSettings({ aiPanelOpen: !settings.aiPanelOpen })} title="打开或关闭 AI 协作面板 (Ctrl + /)" aria-pressed={settings.aiPanelOpen}>
                 <Sparkles size={16} /><span>AI 助手</span>
@@ -996,6 +1088,7 @@ export default function App() {
                     >
                       <MarkdownPreview
                         content={document.content}
+                        basePath={document.path}
                         onInternalLinkClick={scrollToPreviewAnchor}
                       />
                     </div>
@@ -1005,6 +1098,7 @@ export default function App() {
                   <ReadingView
                     key={document.id}
                     content={document.content}
+                    basePath={document.path}
                   />
                 )}
               </section>
@@ -1022,7 +1116,7 @@ export default function App() {
             <div className="status-left">
               <span className={`save-status ${isDirty ? "dirty" : ""}`}>
                 {busy ? <LoaderCircle className="spin" size={12} /> : isDirty ? <Info size={12} /> : <Check size={12} />}
-                {busy === "open" ? "正在打开…" : busy === "folder" ? "正在扫描文件夹…" : busy === "save" ? "正在保存…" : busy === "pdf" ? "正在生成 PDF…" : isDirty ? "有未保存的修改" : "一切就绪"}
+                {busy === "open" ? "正在打开…" : busy === "folder" ? "正在扫描文件夹…" : busy === "save" ? "正在保存…" : busy === "pdf" ? "正在生成 PDF…" : busy === "html" ? "正在生成 HTML…" : busy === "image" ? "正在生成长图…" : isDirty ? "有未保存的修改" : "一切就绪"}
               </span>
               <span className="status-local"><HardDrive size={12} /> 本地文件</span>
             </div>
@@ -1042,6 +1136,7 @@ export default function App() {
           workspaces={workspaces}
           settings={settings}
           onOpenSettings={() => setSettingsOpen(true)}
+          onMinimize={() => updateSettings({ aiPanelOpen: false })}
           onToggleFloating={() => updateSettings({ aiFloating: !settings.aiFloating })}
           onFloatingPosition={(position) => updateSettings({ aiFloatingPosition: position })}
           onFloatingResize={(size) => updateSettings({ aiFloatingSize: size })}

@@ -3,15 +3,19 @@ import http from "highlight.js/lib/languages/http";
 import nginx from "highlight.js/lib/languages/nginx";
 import powershell from "highlight.js/lib/languages/powershell";
 import { common } from "lowlight";
-import { Children, isValidElement, memo, type ReactElement, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { Children, isValidElement, memo, useEffect, useState, type ImgHTMLAttributes, type ReactElement, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
+import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import "highlight.js/styles/github.css";
-import { markdownSanitizeSchema, rehypeHeadingIds } from "../markdown";
+import "katex/dist/katex.min.css";
+import { markdownSanitizeSchema, normalizeMarkdownMath, rehypeHeadingIds, remarkLocalImages } from "../markdown";
 
 const highlightLanguages = {
   ...common,
@@ -94,7 +98,54 @@ function getCodeLanguage(children: ReactNode): string {
 interface MarkdownPreviewProps {
   content: string;
   variant?: "preview" | "reading";
+  basePath?: string | null;
   onInternalLinkClick?: (anchorId: string) => void;
+}
+
+interface LocalImageAsset {
+  path: string;
+  name: string;
+  mime: string;
+  dataUrl: string;
+  bytes: number;
+}
+
+function normalizeLocalImageSource(source: string) {
+  let value = source.trim();
+  if (/^file:\/\//i.test(value)) {
+    value = value.replace(/^file:\/\//i, "");
+    if (/^\/[A-Za-z]:/.test(value)) value = value.slice(1);
+  }
+  try { value = decodeURIComponent(value); } catch { /* keep original path */ }
+  return value;
+}
+
+function MarkdownImage({ src, alt, basePath, ...props }: ImgHTMLAttributes<HTMLImageElement> & { basePath?: string | null }) {
+  const [resolved, setResolved] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    const rawSource = (src ?? "").trim();
+    const source = rawSource.startsWith("ink-local-image:")
+      ? (() => { try { return decodeURIComponent(rawSource.slice("ink-local-image:".length)); } catch { return rawSource.slice("ink-local-image:".length); } })()
+      : rawSource;
+    if (!source) { setFailed(true); return; }
+    if (/^(https?:|data:|blob:)/i.test(source)) { setResolved(source); return; }
+    setResolved(null);
+    const imagePath = normalizeLocalImageSource(source);
+    void invoke<LocalImageAsset>("read_local_image", { imagePath, basePath: basePath ?? null })
+      .then((asset) => { if (!cancelled) setResolved(asset.dataUrl); })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [src, basePath]);
+  if (failed) {
+    return <span className="image-fallback" title={src}>图片无法加载：{alt || src}</span>;
+  }
+  if (!resolved) {
+    return <span className="image-loading" data-image-src={src}>正在加载图片…</span>;
+  }
+  return <img {...props} src={resolved} alt={alt ?? ""} data-local-image={basePath && !/^(https?:|data:|blob:)/i.test(src ?? "") ? "true" : undefined} />;
 }
 
 interface PositionedNode {
@@ -116,6 +167,7 @@ function sourceLineAttributes(node: PositionedNode | undefined) {
 export const MarkdownPreview = memo(function MarkdownPreview({
   content,
   variant = "preview",
+  basePath,
   onInternalLinkClick,
 }: MarkdownPreviewProps) {
   if (!content.trim()) {
@@ -131,14 +183,17 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   return (
     <article className={`markdown-body ${variant === "reading" ? "reading-body" : ""}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkBreaks]}
+        remarkPlugins={[remarkGfm, remarkBreaks, remarkLocalImages, remarkMath]}
         rehypePlugins={[
           rehypeRaw,
           [rehypeSanitize, markdownSanitizeSchema],
           rehypeHeadingIds,
+          [rehypeKatex, { strict: "ignore", trust: false, throwOnError: false }],
           [rehypeHighlight, { detect: false, languages: highlightLanguages, aliases: { ini: "toml" } }],
         ]}
+        urlTransform={(url, key) => key === "src" ? url : defaultUrlTransform(url)}
         components={{
+          img: ({ node: _node, ...props }) => <MarkdownImage {...props} basePath={basePath} />,
           p: ({ node, ...props }) => <p {...props} {...sourceLineAttributes(node)} />,
           h1: ({ node, ...props }) => <h1 {...props} {...sourceLineAttributes(node)} />,
           h2: ({ node, ...props }) => <h2 {...props} {...sourceLineAttributes(node)} />,
@@ -200,7 +255,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           },
         }}
       >
-        {content}
+        {normalizeMarkdownMath(content)}
       </ReactMarkdown>
     </article>
   );

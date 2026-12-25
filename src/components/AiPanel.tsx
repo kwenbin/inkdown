@@ -1,13 +1,13 @@
 import {
   AlertTriangle, Bot, Brain, Check, ChevronDown, ChevronRight, FileText, Globe2,
-  GripVertical, LoaderCircle, PanelRightOpen, PictureInPicture2, Plus, Send,
-  Sparkles, Trash2, WandSparkles, Wrench,
+  GripVertical, LoaderCircle, Minus, PanelRightOpen, PictureInPicture2,
+  Plus, Send, Sparkles, Trash2, WandSparkles, Wrench, X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { proposalPreview, runDocumentAgent } from "../ai/agent";
 import type {
-  AiChatMessage, AiEditProposal, AiTimelineItem, AiToolEvent, AppSettings, DocumentState, Workspace,
+  AiChatMessage, AiEditProposal, AiImageAttachment, AiTimelineItem, AiToolEvent, AppSettings, DocumentState, Workspace,
 } from "../types";
 import { MarkdownPreview } from "./MarkdownPreview";
 
@@ -17,6 +17,7 @@ interface AiPanelProps {
   workspaces: Workspace[];
   settings: AppSettings;
   onOpenSettings: () => void;
+  onMinimize: () => void;
   onToggleFloating: () => void;
   onFloatingPosition: (position: { x: number; y: number }) => void;
   onFloatingResize: (size: { width: number; height: number }) => void;
@@ -32,6 +33,39 @@ const toolLabels: Record<string, string> = {
   rename_document: "修改文件名", web_search: "联网搜索", web_fetch: "读取网页",
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const MAX_AI_IMAGES = 4;
+const MAX_AI_IMAGE_WIDTH = 1000;
+
+async function compressImageFile(file: File): Promise<AiImageAttachment> {
+  if (!file.type.startsWith("image/")) throw new Error("请选择图片文件。");
+  if (file.size > 30 * 1024 * 1024) throw new Error("单张图片不能超过 30 MB。");
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, MAX_AI_IMAGE_WIDTH / bitmap.width, 5000 / bitmap.height);
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("无法处理图片。");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((result) => result ? resolve(result) : reject(new Error("图片压缩失败。")), "image/jpeg", 0.86);
+    });
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error("读取压缩图片失败。"));
+      reader.readAsDataURL(blob);
+    });
+    return { id: newId(), name: file.name, dataUrl, width, height, bytes: blob.size };
+  } finally {
+    bitmap.close();
+  }
+}
 
 function mergeTimelineItem(current: AiTimelineItem[], item: AiTimelineItem) {
   const index = current.findIndex((existing) => existing.id === item.id);
@@ -40,12 +74,14 @@ function mergeTimelineItem(current: AiTimelineItem[], item: AiTimelineItem) {
 }
 
 export function AiPanel({
-  visible, document, workspaces, settings, onOpenSettings, onToggleFloating,
+  visible, document, workspaces, settings, onOpenSettings, onMinimize, onToggleFloating,
   onFloatingPosition, onFloatingResize, onApplyProposal, onInsertAnswer,
 }: AiPanelProps) {
   const [sessions, setSessions] = useState<Record<string, AiChatMessage[]>>({});
   const [historyLoading, setHistoryLoading] = useState(false);
   const [input, setInput] = useState("");
+  const [pendingImages, setPendingImages] = useState<AiImageAttachment[]>([]);
+  const [processingImages, setProcessingImages] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [webEnabled, setWebEnabled] = useState(true);
   const [running, setRunning] = useState(false);
@@ -68,6 +104,7 @@ export function AiPanel({
   const stickToBottomRef = useRef(true);
   const floatPosRef = useRef(floatPos);
   const floatSizeRef = useRef(floatSize);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const key = document?.id ?? "none";
   const messages = sessions[key] ?? [];
   const provider = settings.providers.find((item) => item.id === settings.activeProviderId) ?? settings.providers[0];
@@ -126,7 +163,7 @@ export function AiPanel({
 
   useEffect(() => {
     let cancelled = false;
-    setError(""); setLiveTimeline([]); setLiveRoundReasoning(""); setStatus(""); setLiveText("");
+    setError(""); setLiveTimeline([]); setLiveRoundReasoning(""); setStatus(""); setLiveText(""); setPendingImages([]);
     stickToBottomRef.current = true; setFollowing(true);
     if (!document) { setHistoryLoading(false); return; }
     const doc = document;
@@ -172,22 +209,44 @@ export function AiPanel({
     if (document.path) void invoke("delete_ai_chat", { path: document.path }).catch((cause) => setError(`清空对话失败：${errorText(cause)}`));
   };
 
+  const handleImageSelect = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length) return;
+    const remaining = MAX_AI_IMAGES - pendingImages.length;
+    if (remaining <= 0) { setError(`每条消息最多添加 ${MAX_AI_IMAGES} 张图片。`); return; }
+    setProcessingImages(true);
+    setError("");
+    try {
+      const prepared: AiImageAttachment[] = [];
+      for (const file of files.slice(0, remaining)) prepared.push(await compressImageFile(file));
+      setPendingImages((current) => [...current, ...prepared].slice(0, MAX_AI_IMAGES));
+      if (files.length > remaining) setError(`每条消息最多添加 ${MAX_AI_IMAGES} 张图片，已保留前 ${remaining} 张。`);
+    } catch (cause) {
+      setError(`处理图片失败：${errorText(cause)}`);
+    } finally {
+      setProcessingImages(false);
+    }
+  };
+  const removePendingImage = (id: string) => setPendingImages((current) => current.filter((image) => image.id !== id));
+
   const send = async (preset?: string) => {
-    const value = (preset ?? input).trim();
-    if (!value || running || !document || historyLoading) return;
+    const attached = preset ? [] : pendingImages;
+    const value = (preset ?? input).trim() || (attached.length ? "请查看并分析我发送的图片。" : "");
+    if (!value || running || processingImages || !document || historyLoading) return;
     if (!provider) { setError("请先在设置中添加 AI 服务。"); return; }
     const targetDocument = { id: document.id, path: document.path, name: document.name };
     const documentId = targetDocument.id;
     const history = messages;
-    const userMessage: AiChatMessage = { id: newId(), role: "user", content: value };
+    const userMessage: AiChatMessage = { id: newId(), role: "user", content: value, ...(attached.length ? { images: attached } : {}) };
     commitSession(documentId, targetDocument.path, (current) => [...current, userMessage]);
-    setInput(""); setRunning(true); setError(""); setLiveTimeline([]); setLiveRoundReasoning(""); setLiveText("");
+    setInput(""); setPendingImages([]); setRunning(true); setError(""); setLiveTimeline([]); setLiveRoundReasoning(""); setLiveText("");
     setStatus("正在连接 AI 服务…");
     stickToBottomRef.current = true; setFollowing(true);
     window.requestAnimationFrame(() => scrollToBottom());
     try {
       const result = await runDocumentAgent({
-        input: value, document: { name: targetDocument.name, path: targetDocument.path, content: document.content },
+        input: value, images: attached, document: { name: targetDocument.name, path: targetDocument.path, content: document.content },
         history, workspaces, thinking, webEnabled,
         onStatus: setStatus,
         onRound: () => { setLiveText(""); setLiveRoundReasoning(""); },
@@ -295,6 +354,9 @@ export function AiPanel({
         <button className="icon-button ai-float-button" onClick={onToggleFloating} title={floating ? "停靠回右侧" : "切换为可拖动悬浮窗"} aria-label={floating ? "停靠回右侧" : "窗口化 AI 助手"}>
           {floating ? <PanelRightOpen size={16} /> : <PictureInPicture2 size={16} />}
         </button>
+        <button className="icon-button ai-minimize-button" onClick={onMinimize} title="最小化到顶部 AI 助手按钮" aria-label="最小化 AI 窗口">
+          <Minus size={18} />
+        </button>
       </header>
       <div className="ai-context-bar">
         <FileText size={13} /><span>{document?.name ?? "没有打开的文档"}</span>
@@ -320,6 +382,11 @@ export function AiPanel({
         ) : (
           messages.map((message) => (
             <article className={`ai-message ${message.role}`} key={message.id}>
+              {message.role === "user" && message.images && message.images.length > 0 && (
+                <div className="ai-user-images">
+                  {message.images.map((image) => <img key={image.id} src={image.dataUrl} alt={image.name} title={`${image.name} · ${image.width}×${image.height}`} />)}
+                </div>
+              )}
               <div className="ai-message-content"><MarkdownPreview content={message.content} /></div>
               {message.role === "assistant" && (() => {
                 const timeline = message.timeline ?? [
@@ -359,6 +426,16 @@ export function AiPanel({
 
       <div className="ai-composer">
         <div className="ai-input-wrap">
+          {pendingImages.length > 0 && (
+            <div className="ai-pending-images">
+              {pendingImages.map((image) => (
+                <div className="ai-pending-image" key={image.id} title={`${image.name} · ${image.width}×${image.height} · ${(image.bytes / 1024).toFixed(0)} KB`}>
+                  <img src={image.dataUrl} alt={image.name} />
+                  <button onClick={() => removePendingImage(image.id)} title="移除图片" aria-label={`移除 ${image.name}`}><X size={11} /></button>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); }
           }} placeholder={document ? "给当前文档的 AI 发消息…" : "请先打开文档"} disabled={!document || running || historyLoading} rows={2} />
@@ -367,9 +444,13 @@ export function AiPanel({
         <div className="ai-composer-options">
           <button className={thinking ? "active" : ""} onClick={() => setThinking((value) => !value)} title="开启后会显示模型思考过程（需模型支持）"><Brain size={13} />思考</button>
           <button className={webEnabled ? "active" : ""} onClick={() => setWebEnabled((value) => !value)} title="允许 AI 联网搜索和读取网页"><Globe2 size={13} />联网</button>
+          <input ref={imageInputRef} className="ai-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onChange={(event) => void handleImageSelect(event)} />
+          <button className="ai-add-image" onClick={() => imageInputRef.current?.click()} disabled={running || historyLoading || processingImages || !document || pendingImages.length >= MAX_AI_IMAGES} title="添加图片（压缩到最大宽 1000px，最多 4 张；需视觉模型）" aria-label="添加图片">
+            {processingImages ? <LoaderCircle className="spin" size={13} /> : <Plus size={15} />}
+          </button>
           {webKeyMissing && <button className="ai-web-warning" onClick={onOpenSettings} title="没有 DeepSeek 供应商时可填写联网搜索专用 Key"><AlertTriangle size={12} />需 DeepSeek Key</button>}
           <span className="ai-composer-spacer" />
-          <button className="ai-send-button" onClick={() => void send()} disabled={!input.trim() || running || !document || historyLoading} title="发送" aria-label="发送"><Send size={15} /></button>
+          <button className="ai-send-button" onClick={() => void send()} disabled={(!input.trim() && pendingImages.length === 0) || running || processingImages || !document || historyLoading} title="发送" aria-label="发送"><Send size={15} /></button>
         </div>
       </div>
       <footer className="ai-panel-footer">AI 可能出错，请检查修改差异；磁盘文件需手动保存。</footer>

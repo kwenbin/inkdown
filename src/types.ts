@@ -134,10 +134,20 @@ export type AiTimelineItem =
   | { id: string; type: "reasoning"; text: string }
   | { id: string; type: "tool"; event: AiToolEvent };
 
+export interface AiImageAttachment {
+  id: string;
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
 export interface AiChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  images?: AiImageAttachment[];
   reasoning?: string;
   timeline?: AiTimelineItem[];
   tools?: AiToolEvent[];
